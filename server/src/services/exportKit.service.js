@@ -152,8 +152,16 @@ async function resolveFobLines(lines, fobCfg, variant) {
  * Assembles a Standard FOB price card. Same overall shape as buildCard, but
  * with no destination logistics: the FOB rate IS the base rate (standard
  * mixed-load logistics and margin are already inside it).
+ *
+ * With `cif` ({ port, charge }) the card is quoted CIF instead: the ocean
+ * freight + insurance amount (in the quote currency) is split EQUALLY across
+ * the product lines, and each line's share is spread over that line's packs.
+ * The FOB rate stays as baseRate, the per-pack share is perUnitAddon, and
+ * exportRate becomes the CIF rate = FOB + share. Rows reconcile as printed
+ * (CIF = FOB + share, Amount = CIF × qty); the per-pack rounding left over
+ * against the entered charge is shown as a round-off line in the summary.
  */
-function buildFobCard({ loadingType, containerSize, country, currency, lines, fxDoc, assumptions, rateCardTerms }) {
+function buildFobCard({ loadingType, containerSize, country, currency, lines, fxDoc, assumptions, rateCardTerms, cif = null }) {
   const fxRate = currency === 'INR' ? 1 : Number(fxDoc.inrPer?.[currency]);
   if (!(fxRate > 0)) throw ApiError.badRequest(`No stored exchange rate for ${currency} — refresh or set rates first`);
   const roundCur = currencyRounder(currency);
@@ -188,8 +196,31 @@ function buildFobCard({ loadingType, containerSize, country, currency, lines, fx
   if (!computed.length) throw ApiError.badRequest('Select at least one product');
 
   const goodsValueInr = round2(computed.reduce((s, l) => s + l.lineValueInr, 0));
-  // The total is the sum of the Amount column as printed.
+  // The total is the sum of the Amount column as printed (FOB value for CIF).
   const goodsValue = roundCur(computed.reduce((s, l) => s + l.lineTotal, 0));
+
+  let cifInfo = null;
+  if (cif) {
+    const port = String(cif.port || '').trim();
+    const charge = roundCur(cif.charge);
+    if (!port) throw ApiError.badRequest('Enter the CIF destination port');
+    if (!(charge > 0)) throw ApiError.badRequest('Enter the CIF freight + insurance amount');
+    const sharePerLine = charge / computed.length;
+    computed.forEach((l) => {
+      const addon = roundCur(sharePerLine / l.qty);
+      l.cifShare = roundCur(sharePerLine);
+      l.perUnitAddon = addon;
+      l.exportRate = roundCur(l.baseRate + addon);
+      l.cartonPrice = l.unitsPerCarton ? roundCur(l.exportRate * l.unitsPerCarton) : null;
+      l.lineTotal = roundCur(l.exportRate * l.qty);
+      // INR reference figures at the same daily rate.
+      l.logisticsShareInr = round2(sharePerLine * fxRate);
+      l.perUnitAddonInr = round2(addon * fxRate);
+      l.exportRateInr = round2(l.baseRateInr + addon * fxRate);
+      l.cartonPriceInr = l.unitsPerCarton ? round2(l.exportRateInr * l.unitsPerCarton) : null;
+    });
+    cifInfo = { port, charge, chargeInr: round2(charge * fxRate), sharePerLine: roundCur(sharePerLine) };
+  }
   const totalQty = computed.reduce((s, l) => s + l.qty, 0);
   if (!(goodsValueInr > 0)) throw ApiError.badRequest('The shipment has no value — check the rates');
   const missingWeight = computed.filter((l) => l.unitWeightKg === null).map((l) => l.sku);
@@ -204,10 +235,32 @@ function buildFobCard({ loadingType, containerSize, country, currency, lines, fx
     );
   }
 
-  const freightLabel = 'FOB Nhava Sheva — ocean freight & insurance quoted separately';
+  let freightLabel = 'FOB Nhava Sheva — ocean freight & insurance quoted separately';
+  let cifTotals = null;
+  if (cifInfo) {
+    const n = computed.length;
+    freightLabel = `CIF ${cifInfo.port} — freight & insurance split equally across the ${n} product${n === 1 ? '' : 's'}`;
+    // A share bigger than the product's own FOB price almost always means
+    // sample quantities (e.g. qty 1) rather than the real shipment.
+    const heavy = computed.filter((l) => l.perUnitAddon > l.baseRate).map((l) => l.productName);
+    if (heavy.length) {
+      warnings.push(
+        `Freight & insurance per pack is more than the FOB price for: ${heavy.join(', ')} — CIF rates hold only for the quantities listed, so enter the real shipment quantities`
+      );
+    }
+    const cifTotal = roundCur(computed.reduce((s, l) => s + l.lineTotal, 0));
+    cifTotals = {
+      cifTotal,
+      roundOff: roundCur(cifTotal - goodsValue - cifInfo.charge),
+      cifTotalInr: round2(cifTotal * fxRate),
+    };
+  }
+
   return {
     config: {
       rateType: 'fob',
+      priceBasis: cifInfo ? 'cif' : 'fob',
+      cif: cifInfo,
       loadingType,
       containerSize: loadingType === 'full' ? containerSize : null,
       container: null,
@@ -230,22 +283,33 @@ function buildFobCard({ loadingType, containerSize, country, currency, lines, fx
       // pack weight is missing) — the rates are costed on a full payload.
       payloadSharePercent:
         totalWeightKg === null ? null : round2((totalWeightKg / assumptions.payloadKg) * 100),
+      // For CIF: goodsValue is the FOB value, freight the entered freight +
+      // insurance, roundOff the per-pack rounding, grandTotal the CIF total.
       goodsValueInr,
       insuranceInr: 0,
-      freightInr: 0,
+      freightInr: cifInfo ? cifInfo.chargeInr : 0,
       freightLabel,
-      logisticsInr: 0,
-      grandTotalInr: goodsValueInr,
+      logisticsInr: cifInfo ? cifInfo.chargeInr : 0,
+      grandTotalInr: cifTotals ? cifTotals.cifTotalInr : goodsValueInr,
       goodsValue,
       insurance: 0,
-      freight: 0,
-      logistics: 0,
-      grandTotal: goodsValue,
+      freight: cifInfo ? cifInfo.charge : 0,
+      logistics: cifInfo ? cifInfo.charge : 0,
+      roundOff: cifTotals ? cifTotals.roundOff : 0,
+      grandTotal: cifTotals ? cifTotals.cifTotal : goodsValue,
       warnings,
     },
     rateCardTerms: rateCardTerms || '',
   };
 }
+
+/** The CIF part of a shipment request / snapshot, or null for plain FOB. */
+const cifFrom = (src) =>
+  src?.priceBasis === 'cif' ? { port: src.cifPort, charge: Number(src.cifCharge) || 0 } : null;
+
+/** Standard terms for a FOB-master card when the lead has none of its own. */
+const fobTermsFor = (settings, isCif) =>
+  isCif ? content.CIF_RATE_CARD_TERMS.join('\n') : settings.export?.fobRateCardTerms || '';
 
 /** Active FOB cost items priced under a variant, for the builder UI. */
 async function listFobItems(variant) {
@@ -425,7 +489,7 @@ async function resolveLines(rateType, lines) {
 
 /** Standalone computation (preview): live country doc + current settings/FX.
  *  FOB cards are destination-independent, so no country is involved there. */
-async function computeRateCard({ rateType, loadingType, containerSize, countryId, currency, lines }) {
+async function computeRateCard({ rateType, loadingType, containerSize, countryId, currency, lines, priceBasis, cifPort, cifCharge }) {
   const [settings, fxDoc, country] = await Promise.all([
     Setting.getGlobal(),
     ExchangeRate.getGlobal(),
@@ -455,7 +519,8 @@ async function computeRateCard({ rateType, loadingType, containerSize, countryId
       lines: resolved,
       fxDoc,
       assumptions: fobAssumptions(settings.export?.fob, variant),
-      rateCardTerms: settings.export?.fobRateCardTerms || '',
+      cif: cifFrom({ priceBasis, cifPort, cifCharge }),
+      rateCardTerms: fobTermsFor(settings, priceBasis === 'cif'),
     });
   }
 
@@ -526,8 +591,9 @@ async function computeRateCardFromLead(lead, settings, fxDoc) {
       lines: lines.map((l) => ({ ...l, unitsPerCarton: cartonById.get(l.rateItemId) || null })),
       fxDoc,
       assumptions: fobAssumptions(settings.export?.fob, variant),
+      cif: cifFrom(cfg),
       rateCardTerms:
-        (lead.customTerms?.termsAndConditions || '').trim() || settings.export?.fobRateCardTerms || '',
+        (lead.customTerms?.termsAndConditions || '').trim() || fobTermsFor(settings, cfg.priceBasis === 'cif'),
     });
   }
 
@@ -832,9 +898,17 @@ function fobBasisCard(doc, y, card) {
   const { config } = card;
   const a = config.fob;
   const W = contentWidth(doc);
+  const cif = config.cif;
+  const n = card.lines.length;
   const rows = [
-    ['Price Basis', 'FOB Nhava Sheva · Incoterms® 2020'],
+    ['Price Basis', cif ? `CIF ${cif.port} · Incoterms® 2020` : 'FOB Nhava Sheva · Incoterms® 2020'],
     ['Standard Payload', `${(a.payloadKg / 1000).toLocaleString('en-IN')} MT saleable product per FCL`],
+    ...(cif
+      ? [
+          ['Freight & Insurance', `${money(cif.charge, config.currency)} to ${cif.port}`],
+          ['Freight Split', `Equally across the ${n} product${n === 1 ? '' : 's'} · ${money(cif.sharePerLine, config.currency)} each`],
+        ]
+      : []),
     // FOB prices are destination-independent; a country appears only on legacy
     // cards whose shipment snapshot still carries one.
     ...(config.country
@@ -856,13 +930,26 @@ function fobBasisCard(doc, y, card) {
 }
 
 /** FOB price table: per-unit and per-carton FOB selling prices, no logistics
- *  split (the standard mixed-load logistics is already inside the rate). */
+ *  split (the standard mixed-load logistics is already inside the rate). On a
+ *  CIF card it adds the per-pack freight & insurance share and the CIF rate. */
 function fobRateTable(doc, y, card, footerLabel) {
   const { lines, config } = card;
   const cur = config.currency;
   const W = contentWidth(doc);
+  const isCif = config.priceBasis === 'cif';
 
-  const defs = [
+  const defs = isCif ? [
+    ['sr', 'Sr', 20, 'left'],
+    ['name', 'Product Name', 110, 'left'],
+    ['pack', 'Pack', 42, 'left'],
+    ['qty', 'Qty\n(packs)', 36, 'right'],
+    ['fob', `FOB Rate\n(${cur})`, 52, 'right'],
+    ['addon', 'Freight &\nIns./pack', 52, 'right'],
+    ['rate', `CIF Rate\n(${cur})`, 56, 'right'],
+    ['upc', 'Units/\nCarton', 32, 'right'],
+    ['carton', `CIF/Carton\n(${cur})`, 56, 'right'],
+    ['total', `Amount\n(${cur})`, W - 456, 'right'],
+  ] : [
     ['sr', 'Sr', 20, 'left'],
     ['name', 'Product Name', cur === 'INR' ? 175 : 130, 'left'],
     ['pack', 'Pack', 42, 'left'],
@@ -917,6 +1004,8 @@ function fobRateTable(doc, y, card, footerLabel) {
         pack: l.packSize,
         qty: String(l.qty),
         rateInr: fixed(l.baseRateInr),
+        fob: fixed(l.baseRate, dp),
+        addon: fixed(l.perUnitAddon, dp),
         rate: fixed(l.exportRate, dp),
         upc: l.unitsPerCarton ? String(l.unitsPerCarton) : '-',
         carton: l.cartonPrice === null ? '-' : fixed(l.cartonPrice, dp),
@@ -962,6 +1051,49 @@ function fobTotalsBlock(doc, y, card, footerLabel) {
       ? ` This is not the value of a full container — the rates are costed on the ${payloadMt} MT payload and apply per pack and per carton.`
       : '';
   const note = `Sum of the Amount column for the quantities listed (${packs}${weight}).${notContainer} ${summary.freightLabel}.`;
+  doc.font('Helvetica-Oblique').fontSize(7.5).fill(SLATE).text(note, M, y, { width: W });
+  y += doc.heightOfString(note, { width: W });
+  doc.fillColor(INK);
+  return y + 8;
+}
+
+/**
+ * CIF summary: FOB value + the freight & insurance as entered, a round-off
+ * line for the per-pack rounding (only when there is any), and the CIF total
+ * — which is the sum of the Amount column as printed.
+ */
+function cifTotalsBlock(doc, y, card, footerLabel) {
+  const { summary, config } = card;
+  const cur = config.currency;
+  const W = contentWidth(doc);
+  const ref = (inrVal) => (cur !== 'INR' ? `   (${inr(inrVal)})` : '');
+  const rows = [
+    ['FOB value of goods (FOB Nhava Sheva)', money(summary.goodsValue, cur) + ref(summary.goodsValueInr)],
+    [summary.freightLabel, money(summary.freight, cur) + ref(summary.freightInr)],
+    ...(summary.roundOff ? [['Round off (per-pack rates)', money(summary.roundOff, cur)]] : []),
+  ];
+  const blockH = 20 + rows.length * 16 + 50;
+  if (y > bottomLimit(doc) - blockH) y = newPage(doc, footerLabel);
+  doc.font('Helvetica-Bold').fontSize(10).fill(MAROON).text('CIF COST SUMMARY', M, y);
+  y += 16;
+  const valX = M + W - 200;
+  rows.forEach(([label, val], i) => {
+    if (i % 2 === 1) doc.rect(M, y, W, 16).fill('#faf7f2');
+    doc.font('Helvetica').fontSize(8.5).fill(INK).text(label, M + 4, y + 4, { width: valX - M - 8, lineBreak: false });
+    doc.font('Helvetica-Bold').fontSize(8.5).fill(INK).text(val, valX, y + 4, { width: 200 - 4, align: 'right' });
+    y += 16;
+    doc.moveTo(M, y).lineTo(M + W, y).stroke(BORDER);
+  });
+  doc.rect(M, y, W, 20).fill(MAROON);
+  doc.font('Helvetica-Bold').fontSize(9).fill('#ffffff').text(`TOTAL CIF ${config.cif.port.toUpperCase()}`, M + 4, y + 6, { width: valX - M - 8, lineBreak: false });
+  doc.font('Helvetica-Bold').fontSize(9).fill(GOLD)
+    .text(money(summary.grandTotal, cur) + ref(summary.grandTotalInr), valX, y + 6, { width: 200 - 4, align: 'right' });
+  y += 26;
+  const packs = `${summary.totalQty.toLocaleString('en-IN')} pack${summary.totalQty === 1 ? '' : 's'}`;
+  const weight = summary.totalWeightKg === null ? '' : `, ${summary.totalWeightKg.toLocaleString('en-IN')} kg`;
+  const note =
+    `Sum of the Amount column for the quantities listed (${packs}${weight}). Each product carries an equal share of the ` +
+    'freight & insurance, spread over its own quantity — the CIF rates hold only for these quantities.';
   doc.font('Helvetica-Oblique').fontSize(7.5).fill(SLATE).text(note, M, y, { width: W });
   y += doc.heightOfString(note, { width: W });
   doc.fillColor(INK);
@@ -1024,16 +1156,18 @@ function renderRateCardPdf(card, ctx = {}) {
   });
 }
 
-/** The Standard FOB Price List layout (rate type "fob"). */
+/** The Standard FOB Price List layout (rate type "fob"), or the CIF Price
+ *  List when the shipment is quoted CIF. */
 function renderFobCardPdf(card, ctx = {}) {
   const { config, summary } = card;
-  const footerLabel = 'Standard FOB Price List  ·  Trade Confidential';
+  const cif = config.priceBasis === 'cif' ? config.cif : null;
+  const footerLabel = `${cif ? 'CIF Price List' : 'Standard FOB Price List'}  ·  Trade Confidential`;
   return renderPdfBuffer((doc) => {
     const W = contentWidth(doc);
     let y = brandHeader(
       doc,
-      'Standard FOB Price List',
-      `FOB Nhava Sheva  ·  ${config.fob.label}  ·  ${config.currency}`,
+      cif ? 'CIF Price List' : 'Standard FOB Price List',
+      `${cif ? `CIF ${cif.port}` : 'FOB Nhava Sheva'}  ·  ${config.fob.label}  ·  ${config.currency}`,
       ctx.lead
     );
     pageFooter(doc, footerLabel);
@@ -1042,16 +1176,20 @@ function renderFobCardPdf(card, ctx = {}) {
 
     doc.rect(M, y, W, 18).fill(MAROON);
     doc.font('Helvetica-Bold').fontSize(9).fill('#ffffff')
-      .text('STANDARD FOB PRICE LIST BY SKU', M, y + 5, { width: W, align: 'center' });
+      .text(cif ? 'CIF PRICE LIST BY SKU' : 'STANDARD FOB PRICE LIST BY SKU', M, y + 5, { width: W, align: 'center' });
     y += 24;
-    const intro =
-      `All prices in ${config.currency} per pack, costed on the standard ${(config.fob.payloadKg / 1000).toLocaleString('en-IN')} MT ` +
-      'payload with export logistics and target margin built into every rate  ·  Qty and Amount cover only the ' +
-      'quantities listed, not a container load  ·  GST zero-rated for export';
+    const payloadMt = (config.fob.payloadKg / 1000).toLocaleString('en-IN');
+    const intro = cif
+      ? `All prices in ${config.currency} per pack  ·  CIF Rate = FOB Nhava Sheva rate (costed on the standard ${payloadMt} MT ` +
+        `payload) + an equal share of the freight & insurance per product, spread over that product's quantity  ·  ` +
+        'CIF rates hold for the quantities listed  ·  GST zero-rated for export'
+      : `All prices in ${config.currency} per pack, costed on the standard ${payloadMt} MT ` +
+        'payload with export logistics and target margin built into every rate  ·  Qty and Amount cover only the ' +
+        'quantities listed, not a container load  ·  GST zero-rated for export';
     doc.font('Helvetica').fontSize(7.5).fill(SLATE).text(intro, M, y, { width: W });
     y += doc.heightOfString(intro, { width: W }) + 6;
     y = fobRateTable(doc, y, card, footerLabel);
-    y = fobTotalsBlock(doc, y + 4, card, footerLabel);
+    y = cif ? cifTotalsBlock(doc, y + 4, card, footerLabel) : fobTotalsBlock(doc, y + 4, card, footerLabel);
 
     if (summary.warnings.length) {
       if (y > bottomLimit(doc) - 40) y = newPage(doc, footerLabel);
@@ -1080,6 +1218,9 @@ function sanitizeName(s) {
 
 function rateCardFileName(card) {
   if (card.config.rateType === 'fob') {
+    if (card.config.priceBasis === 'cif') {
+      return `Mickys_CIF_PriceList_${sanitizeName(card.config.cif.port)}_${sanitizeName(card.config.fob.label)}_${card.config.currency}.pdf`;
+    }
     return `Mickys_Standard_FOB_PriceList_${sanitizeName(card.config.fob.label)}_${card.config.currency}.pdf`;
   }
   const role = card.config.rateType === 'institution' ? 'Institution' : 'Distributor';

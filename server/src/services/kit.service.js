@@ -912,15 +912,20 @@ async function generateKit({ lead, exec, settings }) {
     const exportKit = require('./exportKit.service');
     const card = await exportKit.computeRateCardFromLead(lead, settings);
     const isFob = card.config.rateType === 'fob';
+    const isCif = isFob && card.config.priceBasis === 'cif';
     const files = [
       {
         docType: 'ExportRateCard',
-        label: isFob
-          ? `Standard FOB Price List — ${card.config.fob.label} (${card.config.currency})`
-          : `Export Rate Card — ${card.config.country.name} (${card.config.currency})`,
-        fileName: isFob
-          ? `Mickys_FOB_PriceList_${clientSlug}_${ref}.pdf`
-          : `Mickys_ExportRateCard_${clientSlug}_${ref}.pdf`,
+        label: isCif
+          ? `CIF Price List — ${card.config.cif.port} · ${card.config.fob.label} (${card.config.currency})`
+          : isFob
+            ? `Standard FOB Price List — ${card.config.fob.label} (${card.config.currency})`
+            : `Export Rate Card — ${card.config.country.name} (${card.config.currency})`,
+        fileName: isCif
+          ? `Mickys_CIF_PriceList_${clientSlug}_${ref}.pdf`
+          : isFob
+            ? `Mickys_FOB_PriceList_${clientSlug}_${ref}.pdf`
+            : `Mickys_ExportRateCard_${clientSlug}_${ref}.pdf`,
         buffer: await exportKit.renderRateCardPdf(card, { lead, exec }),
         contentType: 'application/pdf',
         static: false,

@@ -331,25 +331,41 @@ const requireCountryOffFob = [
   { message: 'Destination country is required', path: ['countryId'] },
 ];
 
+// CIF is a price basis of the FOB rate type: it needs the named destination
+// port and the freight + insurance amount that gets split across the lines.
+const requireCifDetails = [
+  (v) => v.priceBasis !== 'cif' || (v.rateType === 'fob' && Boolean(v.cifPort) && v.cifCharge > 0),
+  { message: 'CIF needs a destination port and a freight + insurance amount above zero', path: ['cifCharge'] },
+];
+
 const exportShipmentBase = z.object({
   rateType: z.enum(['distributor', 'institution', 'fob']),
   loadingType: z.enum(['full', 'part']),
   containerSize: z.enum(['ft20', 'ft40']).optional(),
   countryId: objectId.optional(),
   currency: z.enum(EXPORT_CURRENCIES),
+  priceBasis: z.enum(['fob', 'cif']).default('fob'),
+  cifPort: z.string().trim().max(80).optional(),
+  // Freight + insurance in the quote currency ('' / null = not entered).
+  cifCharge: z.preprocess(
+    (v) => (v === null || v === '' ? undefined : v),
+    z.coerce.number().min(0).optional()
+  ),
   lines: z.array(exportLineSchema).min(1, 'Select at least one product'),
 });
 
 // Standalone computation (the live preview shown in the export step).
 const exportRateCardSchema = exportShipmentBase
   .refine(...requireContainerOnFullLoad)
-  .refine(...requireCountryOffFob);
+  .refine(...requireCountryOffFob)
+  .refine(...requireCifDetails);
 
 // Confirming an export lead's shipment (may carry edited T&C for the card).
 const exportConfirmSchema = exportShipmentBase
   .extend({ customTerms: customTermsSchema.optional() })
   .refine(...requireContainerOnFullLoad)
-  .refine(...requireCountryOffFob);
+  .refine(...requireCountryOffFob)
+  .refine(...requireCifDetails);
 
 // ---------- Settings ----------
 const exportContainerSchema = z.object({

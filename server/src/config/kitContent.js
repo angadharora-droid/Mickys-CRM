@@ -126,6 +126,20 @@ const QUOTATION_TERMS = [
   'This quotation does not constitute a binding order confirmation.',
 ];
 
+// Export kit, CIF price basis: the FOB conditions reworded for a card whose
+// rates already carry ocean freight + insurance to the named port. Mirrors
+// the client's DEFAULT_CIF_TERMS (lib/constants.js).
+const CIF_RATE_CARD_TERMS = [
+  'Prices are CIF the destination port named on this card, Incoterms® 2020 — ocean freight and marine insurance are included, split equally across the products quoted.',
+  "CIF rates hold for the quantities listed; a change in quantities or products changes each product's share of the freight and insurance.",
+  'Freight and insurance are as quoted for the booking date; any change in freight, surcharges or insurance before shipment is passed on at actuals.',
+  'Rates are based on one standard mixed-load consignment with approximately 18 MT saleable payload per FCL.',
+  'Minimum commercial order: one mixed-load FCL, subject to minimum SKU quantities.',
+  'Rates are valid for 48 hours from the card date only.',
+  'Exports are zero-rated under GST (supply under LUT); prices exclude destination-country duties, taxes, port handling and clearance charges.',
+  'Subject to Nagpur jurisdiction.',
+];
+
 const QUOTATION_DEFAULTS = {
   paymentTerms: '15 days from date of invoice',
   validityDays: 15,
@@ -154,6 +168,7 @@ module.exports = {
   INCENTIVE_VALIDITY,
   QUOTATION_TERMS,
   QUOTATION_DEFAULTS,
+  CIF_RATE_CARD_TERMS,
   STOCKIST_FACTOR,
   dlp,
   stockistPrice,

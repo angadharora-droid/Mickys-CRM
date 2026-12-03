@@ -98,6 +98,12 @@ const exportConfigSchema = new mongoose.Schema(
     countryCode: { type: String, default: '' },
     cirPercent: { type: Number, default: 0 },
     partLoadFreightPerKg: { type: Number, default: 0 },
+    // FOB-master shipments can be quoted CIF: one ocean freight + insurance
+    // amount (in the quote currency) to the named port, split equally across
+    // the product lines. 'fob' keeps the plain FOB Nhava Sheva card.
+    priceBasis: { type: String, enum: ['fob', 'cif'], default: 'fob' },
+    cifPort: { type: String, trim: true, default: '' },
+    cifCharge: { type: Number, default: 0 },
   },
   { _id: false }
 );

@@ -305,6 +305,21 @@ export const DEFAULT_FOB_TERMS = [
   'Subject to Nagpur jurisdiction.',
 ];
 
+// Terms for an export kit quoted CIF (freight + insurance split equally across
+// the products). Mirrors the server's kitContent CIF_RATE_CARD_TERMS. The export
+// step swaps between these and DEFAULT_FOB_TERMS when the price basis changes,
+// as long as the clauses haven't been edited.
+export const DEFAULT_CIF_TERMS = [
+  'Prices are CIF the destination port named on this card, Incoterms® 2020 — ocean freight and marine insurance are included, split equally across the products quoted.',
+  "CIF rates hold for the quantities listed; a change in quantities or products changes each product's share of the freight and insurance.",
+  'Freight and insurance are as quoted for the booking date; any change in freight, surcharges or insurance before shipment is passed on at actuals.',
+  'Rates are based on one standard mixed-load consignment with approximately 18 MT saleable payload per FCL.',
+  'Minimum commercial order: one mixed-load FCL, subject to minimum SKU quantities.',
+  'Rates are valid for 48 hours from the card date only.',
+  'Exports are zero-rated under GST (supply under LUT); prices exclude destination-country duties, taxes, port handling and clearance charges.',
+  'Subject to Nagpur jurisdiction.',
+];
+
 /**
  * Default Terms & Conditions pre-filled in the Step 3 review (one clause per
  * line). Mirrors the server's kitContent.js; the edited text is printed on the

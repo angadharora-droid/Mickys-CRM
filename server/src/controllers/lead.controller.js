@@ -938,7 +938,9 @@ const confirmRates = asyncHandler(async (req, res) => {
 // selected products + the destination's commercials onto the lead, then
 // auto-generate the kit — the export counterpart of confirmRates)
 const confirmExportConfig = asyncHandler(async (req, res) => {
-  const { rateType, loadingType, containerSize, countryId, currency, lines, customTerms } = req.body;
+  const { rateType, loadingType, containerSize, countryId, currency, lines, customTerms, priceBasis, cifPort, cifCharge } = req.body;
+  // CIF is a price basis of the FOB card only (the validator enforces it).
+  const isCif = rateType === 'fob' && priceBasis === 'cif';
   const lead = await Lead.findById(req.params.id);
   if (!lead) throw ApiError.notFound('Lead not found');
   assertCanView(lead, req.user);
@@ -1044,6 +1046,9 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     countryCode: country?.code || '',
     cirPercent: country?.cirPercent || 0,
     partLoadFreightPerKg: country?.partLoadFreightPerKg || 0,
+    priceBasis: isCif ? 'cif' : 'fob',
+    cifPort: isCif ? cifPort : '',
+    cifCharge: isCif ? cifCharge : 0,
   };
   applyCustomTerms(lead, customTerms);
   if (edits.length) lead.rateEditLog.push(...edits);
@@ -1061,7 +1066,7 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     note:
       `Export shipment: ${country ? `${country.name} · ` : ''}` +
       `${rateType === 'fob'
-        ? `FOB (${card.config.fob?.label || 'standard mixed load'})`
+        ? `${isCif ? `CIF ${cifPort}, ${currency} ${cifCharge} freight & insurance` : 'FOB'} (${card.config.fob?.label || 'standard mixed load'})`
         : loadingType === 'full' ? `full load (${card.config.container?.label || containerSize})` : 'part load'} · ` +
       `${lead.rates.length} product(s) · ${currency}`,
   });
@@ -1070,7 +1075,7 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
   await logActivity({
     userId: req.user._id, action: 'LEAD_RATES_CONFIRMED', entity: 'Lead', entityId: lead._id,
     details:
-      `${lead.refNumber}: confirmed export shipment${country ? ` to ${country.name}` : ' (FOB)'} ` +
+      `${lead.refNumber}: confirmed export shipment${country ? ` to ${country.name}` : isCif ? ` (CIF ${cifPort})` : ' (FOB)'} ` +
       `(${lead.rates.length} product(s), ${currency}${edits.length ? `, ${edits.length} rate override(s)` : ''})`,
     ip: req.ip,
   });

@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import EmptyState from '@/components/shared/EmptyState';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { CUR_SYMBOL, EXPORT_CURRENCIES, currencyDecimals } from '@/lib/currencies';
+import { DEFAULT_CIF_TERMS, DEFAULT_FOB_TERMS } from '@/lib/constants';
 import { Calculator, Loader2, Package, Search, Ship, TriangleAlert } from 'lucide-react';
 
 // Which FOB assumption set a shipment maps to (mirrors the server).
@@ -24,6 +25,8 @@ const CONTAINER_OPTIONS = [
   { size: 'ft40', label: '40 ft FCL' },
 ];
 
+const FOB_TERMS_TEXT = DEFAULT_FOB_TERMS.join('\n');
+const CIF_TERMS_TEXT = DEFAULT_CIF_TERMS.join('\n');
 
 /** "500 g" / "1kg" -> pack weight in kg, or null (mirrors the server parser). */
 function parsePackWeightKg(packSize) {
@@ -41,17 +44,21 @@ const fmtMoney = (n, cur) =>
   })}`;
 
 /**
- * Step 3 for export leads: configure the FOB shipment (load option, currency,
- * products with quantity & weight), preview the standard mixed-load FOB rates,
- * edit the card's T&C, and confirm — which snapshots everything on the lead
- * and generates the kit. All export kits price FOB Nhava Sheva off the FOB
- * cost master; ocean freight & insurance are quoted separately.
+ * Step 3 for export leads: configure the shipment (load option, currency,
+ * price basis, products with quantity & weight), preview the rates, edit the
+ * card's T&C, and confirm — which snapshots everything on the lead and
+ * generates the kit. All export kits price off the FOB cost master. FOB
+ * Nhava Sheva quotes freight & insurance separately; CIF takes one freight +
+ * insurance amount (quote currency) and splits it equally across the products.
  */
 export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange, onConfirm }) {
   const cfg = lead.exportConfig;
   const [loadingType, setLoadingType] = useState(cfg?.loadingType || 'full');
   const [containerSize, setContainerSize] = useState(cfg?.containerSize || 'ft20');
   const [currency, setCurrency] = useState(cfg?.currency || 'USD');
+  const [priceBasis, setPriceBasis] = useState(cfg?.priceBasis || 'fob');
+  const [cifPort, setCifPort] = useState(cfg?.cifPort || '');
+  const [cifCharge, setCifCharge] = useState(cfg?.cifCharge || '');
 
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -70,6 +77,9 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     setLoadingType(c?.loadingType || 'full');
     setContainerSize(c?.containerSize || 'ft20');
     setCurrency(c?.currency || 'USD');
+    setPriceBasis(c?.priceBasis || 'fob');
+    setCifPort(c?.cifPort || '');
+    setCifCharge(c?.cifCharge || '');
     setSelection(
       Object.fromEntries(
         (lead.rates || [])
@@ -158,14 +168,26 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
   }, [visibleProducts]);
 
+  const isCif = priceBasis === 'cif';
   const selectedCount = Object.keys(selection).length;
-  const ready = selectedCount > 0;
+  const cifReady = !isCif || (cifPort.trim() !== '' && Number(cifCharge) > 0);
+  const ready = selectedCount > 0 && cifReady;
+
+  // Switching FOB <-> CIF swaps the standard clauses, unless they were edited.
+  const switchPriceBasis = (v) => {
+    setPriceBasis(v);
+    invalidate();
+    const from = v === 'cif' ? FOB_TERMS_TEXT : CIF_TERMS_TEXT;
+    if (!terms || terms.trim() === from) onTermsChange(v === 'cif' ? CIF_TERMS_TEXT : FOB_TERMS_TEXT);
+  };
 
   const payload = () => ({
     rateType: 'fob',
     loadingType,
     ...(loadingType === 'full' ? { containerSize } : {}),
     currency,
+    priceBasis,
+    ...(isCif ? { cifPort: cifPort.trim(), cifCharge } : {}),
     lines: Object.entries(selection).map(([rateItemId, l]) => ({
       rateItemId,
       qty: l.qty,
@@ -173,6 +195,8 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
       netRate: l.netRate === '' ? null : l.netRate,
     })),
   });
+
+  const previewCif = preview?.config?.priceBasis === 'cif';
 
   const compute = async () => {
     setComputing(true);
@@ -190,12 +214,12 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     <Card>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <CardTitle className="text-base">Step 3 · Export Shipment (FOB)</CardTitle>
+          <CardTitle className="text-base">Step 3 · Export Shipment ({isCif ? 'CIF' : 'FOB'})</CardTitle>
           {cfg && (cfg.countryId || cfg.rateType === 'fob') && (
             <Badge variant="secondary">
               Confirmed: {cfg.countryName ? `${cfg.countryName} · ` : ''}
               {cfg.rateType === 'fob'
-                ? `FOB ${cfg.loadingType === 'full' ? (cfg.containerSize === 'ft40' ? '40 ft FCL' : '20 ft FCL') : '5 ton mixed load'}`
+                ? `${cfg.priceBasis === 'cif' ? `CIF ${cfg.cifPort}` : 'FOB'} · ${cfg.loadingType === 'full' ? (cfg.containerSize === 'ft40' ? '40 ft FCL' : '20 ft FCL') : '5 ton mixed load'}`
                 : cfg.loadingType === 'full' ? 'Full load' : 'Part load'}{' '}
               · {cfg.currency}
             </Badge>
@@ -237,13 +261,52 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-2">
+              <Label>Price basis</Label>
+              <Select value={priceBasis} onValueChange={switchPriceBasis} disabled={locked}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="fob">FOB Nhava Sheva</SelectItem>
+                  <SelectItem value="cif">CIF (freight + insurance included)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {isCif && (
+              <>
+                <div className="space-y-2">
+                  <Label htmlFor="cif-port">Destination port</Label>
+                  <Input
+                    id="cif-port"
+                    placeholder="e.g. Jebel Ali"
+                    maxLength={80}
+                    value={cifPort}
+                    disabled={locked}
+                    onChange={(e) => { setCifPort(e.target.value); invalidate(); }}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="cif-charge">Freight + insurance ({currency})</Label>
+                  <Input
+                    id="cif-charge"
+                    type="number" min="0" step="any"
+                    placeholder={`Total, in ${currency}`}
+                    value={cifCharge}
+                    disabled={locked}
+                    onChange={(e) => { setCifCharge(e.target.value); invalidate(); }}
+                  />
+                </div>
+              </>
+            )}
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
             FOB Nhava Sheva · standard mixed-load pricing
             {fobInfo
               ? ` (${fobInfo.label}: logistics ₹${fobInfo.logisticsPerKgInr}/kg on an ${(fobInfo.payloadKg / 1000).toLocaleString('en-IN')} MT payload, margin ${fobInfo.marginPercent}%)`
               : ''}
-            . Ocean freight &amp; insurance are quoted separately.
+            .{' '}
+            {isCif
+              ? "CIF adds the freight + insurance amount, split equally across the selected products and spread over each product's quantity, so enter the real shipment quantities."
+              : 'Ocean freight & insurance are quoted separately.'}
           </p>
         </div>
 
@@ -396,7 +459,9 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             </Button>
           )}
           {!ready && (
-            <span className="text-sm text-muted-foreground">Pick at least one product to continue.</span>
+            <span className="text-sm text-muted-foreground">
+              {selectedCount === 0 ? 'Pick at least one product to continue.' : 'Enter the CIF destination port and freight + insurance amount.'}
+            </span>
           )}
         </div>
 
@@ -410,7 +475,9 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             ))}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">Computed FOB rates · {preview.config.fob?.label} · {preview.config.currency}</p>
+              <p className="text-sm font-medium">
+                Computed {preview.config.priceBasis === 'cif' ? `CIF ${preview.config.cif.port}` : 'FOB'} rates · {preview.config.fob?.label} · {preview.config.currency}
+              </p>
               <p className="text-xs text-muted-foreground">
                 {preview.config.currency === 'INR'
                   ? 'Base currency (no conversion)'
@@ -425,8 +492,10 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                     <TableHead className="text-right">Qty (packs)</TableHead>
                     <TableHead className="text-right">Wt (kg)</TableHead>
                     <TableHead className="text-right">FOB rate</TableHead>
+                    {previewCif && <TableHead className="text-right">Freight &amp; ins./pack</TableHead>}
+                    {previewCif && <TableHead className="text-right">CIF rate</TableHead>}
                     <TableHead className="text-right">Units/carton</TableHead>
-                    <TableHead className="text-right">FOB/carton</TableHead>
+                    <TableHead className="text-right">{previewCif ? 'CIF' : 'FOB'}/carton</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -439,6 +508,12 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{l.qty}</TableCell>
                       <TableCell className="text-right tabular-nums">{l.unitWeightKg === null ? '—' : (l.unitWeightKg * l.qty).toLocaleString('en-IN')}</TableCell>
+                      {previewCif ? (
+                        <>
+                          <TableCell className="text-right tabular-nums">{fmtMoney(l.baseRate, preview.config.currency)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{fmtMoney(l.perUnitAddon, preview.config.currency)}</TableCell>
+                        </>
+                      ) : null}
                       <TableCell className="text-right tabular-nums font-semibold text-primary">{fmtMoney(l.exportRate, preview.config.currency)}</TableCell>
                       <TableCell className="text-right tabular-nums">{l.unitsPerCarton || '—'}</TableCell>
                       <TableCell className="text-right tabular-nums">{l.cartonPrice === null ? '—' : fmtMoney(l.cartonPrice, preview.config.currency)}</TableCell>
@@ -450,8 +525,28 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             </div>
 
             <div className="grid gap-2 sm:max-w-md sm:ml-auto text-sm">
+              {previewCif && (
+                <>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">FOB value of goods</span>
+                    <span className="tabular-nums">{fmtMoney(preview.summary.goodsValue, preview.config.currency)}</span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span className="text-muted-foreground">
+                      Freight + insurance · {fmtMoney(preview.config.cif.sharePerLine, preview.config.currency)} per product
+                    </span>
+                    <span className="tabular-nums">{fmtMoney(preview.summary.freight, preview.config.currency)}</span>
+                  </div>
+                  {preview.summary.roundOff !== 0 && (
+                    <div className="flex justify-between gap-4">
+                      <span className="text-muted-foreground">Round off (per-pack rates)</span>
+                      <span className="tabular-nums">{fmtMoney(preview.summary.roundOff, preview.config.currency)}</span>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="flex justify-between gap-4 border-t pt-2 font-semibold">
-                <span>Total for quantities listed</span>
+                <span>{previewCif ? `Total CIF ${preview.config.cif.port}` : 'Total for quantities listed'}</span>
                 <span className="tabular-nums">
                   {fmtMoney(preview.summary.grandTotal, preview.config.currency)}
                   {preview.config.currency !== 'INR' && (
@@ -463,7 +558,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
               {preview.summary.totalWeightKg !== null && (
                 <p className="text-xs text-muted-foreground text-right">
                   Quantities listed: {preview.summary.totalWeightKg.toLocaleString('en-IN')} kg
-                  {preview.config.fob && preview.summary.payloadSharePercent !== undefined
+                  {preview.config.fob && preview.summary.payloadSharePercent !== undefined && preview.summary.payloadSharePercent !== null
                     ? ` · ${preview.summary.payloadSharePercent < 0.1 ? 'under 0.1' : preview.summary.payloadSharePercent.toLocaleString('en-IN', { maximumFractionDigits: 1 })}% of the ${(preview.config.fob.payloadKg / 1000).toLocaleString('en-IN')} t standard payload the rates are costed on`
                     : ''}
                 </p>
