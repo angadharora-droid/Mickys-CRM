@@ -14,6 +14,7 @@ export const homeFor = (user) => {
   if (canUseSalesPages(user)) return '/sales';
   if (hasModule(user, MODULES.INVOICING)) return '/sales/invoicing';
   if (hasModule(user, MODULES.DISPATCH)) return '/sales/dispatch';
+  if (hasModule(user, MODULES.CIF_RATES)) return '/cif-rates';
   return '/';
 };
 

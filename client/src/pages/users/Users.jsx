@@ -38,9 +38,13 @@ const schema = z
     // Required on create, optional on edit — enforced in onSubmit since the
     // same form serves both modes.
     password: z.string().optional().or(z.literal('')),
-    modules: z.array(z.string()).min(1, 'Assign at least one module'),
+    modules: z.array(z.string()),
   })
   .superRefine((d, ctx) => {
+    // Admins see everything, so only the other roles need a module ticked.
+    if (d.role !== 'admin' && d.modules.length === 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules'], message: 'Assign at least one module' });
+    }
     // Mirrors the server rule: 8+ characters for everyone, except admin
     // accounts may instead use a 4 or 6 digit numeric PIN.
     if (!d.password || d.password.length >= 8) return;
@@ -55,7 +59,9 @@ const schema = z
 const EMPTY = { name: '', email: '', role: 'sales_exec', employeeCode: '', phone: '', password: '', modules: ['leads'] };
 
 /** Short module names for the table (full labels live in MODULE_OPTIONS). */
-const MODULE_SHORT = { leads: 'Leads', sales_orders: 'Sales Orders', invoicing: 'Invoicing', dispatch: 'Dispatch' };
+const MODULE_SHORT = { leads: 'Leads', sales_orders: 'Sales Orders', invoicing: 'Invoicing', dispatch: 'Dispatch', cif_rates: 'CIF rate desk' };
+/** Assignments an admin does not get automatically (the CIF rate desk). */
+const STRICT_MODULES = MODULE_OPTIONS.filter((m) => m.strict);
 const ALL = '__all__';
 
 export default function Users() {
@@ -128,6 +134,9 @@ export default function Users() {
       setError('password', { message: 'Password is required' });
       return;
     }
+    // An admin with nothing ticked still stores a valid list (the server wants
+    // one); it only matters for the CIF rate desk box.
+    if (values.role === 'admin' && values.modules.length === 0) values = { ...values, modules: ['leads'] };
     setSaving(true);
     try {
       if (editing) {
@@ -256,7 +265,7 @@ export default function Users() {
                       <Badge variant="outline">{ROLE_LABELS[u.role]}</Badge>
                       <p className="text-[11px] text-muted-foreground mt-1">
                         {u.role === 'admin'
-                          ? 'All modules'
+                          ? ['All modules', ...STRICT_MODULES.filter((m) => u.modules?.includes(m.value)).map((m) => MODULE_SHORT[m.value])].join(' · ')
                           : (u.modules?.length ? u.modules : ['leads']).map((m) => MODULE_SHORT[m] || m).join(', ')}
                       </p>
                     </TableCell>
@@ -366,33 +375,35 @@ export default function Users() {
                   here. Admin accounts always see everything. */}
               <div className="space-y-2 sm:col-span-2">
                 <Label>Module access *</Label>
-                {formRole === 'admin' ? (
-                  <p className="text-sm text-muted-foreground">Admins have access to all modules.</p>
-                ) : (
-                  <Controller
-                    control={control}
-                    name="modules"
-                    render={({ field }) => (
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {MODULE_OPTIONS.map((m) => (
-                          <label key={m.value} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm cursor-pointer">
-                            <Checkbox
-                              checked={field.value?.includes(m.value)}
-                              onCheckedChange={(checked) =>
-                                field.onChange(
-                                  checked
-                                    ? [...(field.value || []), m.value]
-                                    : (field.value || []).filter((v) => v !== m.value)
-                                )
-                              }
-                            />
-                            {m.label}
-                          </label>
-                        ))}
-                      </div>
-                    )}
-                  />
+                {formRole === 'admin' && (
+                  <p className="text-sm text-muted-foreground">
+                    Admins have access to all modules. Entering CIF rates is the exception: only an
+                    account with the box below ticked can do it.
+                  </p>
                 )}
+                <Controller
+                  control={control}
+                  name="modules"
+                  render={({ field }) => (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {(formRole === 'admin' ? STRICT_MODULES : MODULE_OPTIONS).map((m) => (
+                        <label key={m.value} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm cursor-pointer">
+                          <Checkbox
+                            checked={field.value?.includes(m.value)}
+                            onCheckedChange={(checked) =>
+                              field.onChange(
+                                checked
+                                  ? [...(field.value || []), m.value]
+                                  : (field.value || []).filter((v) => v !== m.value)
+                              )
+                            }
+                          />
+                          {m.label}
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                />
                 {errors.modules && <p className="text-sm text-destructive">{errors.modules.message}</p>}
               </div>
             </div>

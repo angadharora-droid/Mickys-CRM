@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import { formatDateTime } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -12,9 +14,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import EmptyState from '@/components/shared/EmptyState';
 import TableSkeleton from '@/components/shared/TableSkeleton';
+import PortCombobox, { usePorts } from '@/components/shared/PortCombobox';
 import { CUR_SYMBOL, EXPORT_CURRENCIES, currencyDecimals } from '@/lib/currencies';
-import { DEFAULT_CIF_TERMS, DEFAULT_FOB_TERMS } from '@/lib/constants';
-import { Calculator, Loader2, Package, Search, Ship, TriangleAlert } from 'lucide-react';
+import { CIF_DEFAULT_FROM_PORT, CIF_LOAD_LABELS, DEFAULT_CIF_TERMS, DEFAULT_FOB_TERMS } from '@/lib/constants';
+import { Anchor, BellRing, Calculator, CircleCheck, Clock, Loader2, Package, RefreshCw, Search, Ship, TriangleAlert } from 'lucide-react';
 
 // Which FOB assumption set a shipment maps to (mirrors the server).
 const fobVariantKey = (loadingType, containerSize) =>
@@ -27,6 +30,17 @@ const CONTAINER_OPTIONS = [
 
 const FOB_TERMS_TEXT = DEFAULT_FOB_TERMS.join('\n');
 const CIF_TERMS_TEXT = DEFAULT_CIF_TERMS.join('\n');
+
+// How often the step re-checks the route's CIF rate while it is open — the
+// rate user may enter it (or it may lapse) while the executive is on the page.
+const CIF_POLL_MS = 45 * 1000;
+
+/** "31 h left" / "45 min left" until a CIF rate lapses. */
+function timeLeft(until) {
+  const mins = Math.floor((new Date(until).getTime() - Date.now()) / 60000);
+  if (!(mins > 0)) return 'expired';
+  return mins < 60 ? `${mins} min left` : `${Math.floor(mins / 60)} h left`;
+}
 
 /** "500 g" / "1kg" -> pack weight in kg, or null (mirrors the server parser). */
 function parsePackWeightKg(packSize) {
@@ -48,17 +62,28 @@ const fmtMoney = (n, cur) =>
  * price basis, products with quantity & weight), preview the rates, edit the
  * card's T&C, and confirm — which snapshots everything on the lead and
  * generates the kit. All export kits price off the FOB cost master. FOB
- * Nhava Sheva quotes freight & insurance separately; CIF takes one freight +
- * insurance amount (quote currency) and splits it equally across the products.
+ * Nhava Sheva quotes freight & insurance separately; CIF adds one freight +
+ * insurance amount, split equally across the products.
+ *
+ * The executive never types that amount. They name the route (port of
+ * loading → destination port) and the step looks up the CIF rate user's rate
+ * for it: usable for 48 hours once entered, requested from here when there is
+ * none. A CIF kit cannot be confirmed without a rate in force.
  */
 export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange, onConfirm }) {
+  const { user } = useAuth();
   const cfg = lead.exportConfig;
   const [loadingType, setLoadingType] = useState(cfg?.loadingType || 'full');
   const [containerSize, setContainerSize] = useState(cfg?.containerSize || 'ft20');
   const [currency, setCurrency] = useState(cfg?.currency || 'USD');
   const [priceBasis, setPriceBasis] = useState(cfg?.priceBasis || 'fob');
+  const [cifFromPort, setCifFromPort] = useState(cfg?.cifFromPort || CIF_DEFAULT_FROM_PORT);
   const [cifPort, setCifPort] = useState(cfg?.cifPort || '');
-  const [cifCharge, setCifCharge] = useState(cfg?.cifCharge || '');
+  // The route's rate as the server last reported it: { key, live, pending,
+  // last, charge, deskUsers } — `key` says which route it was fetched for.
+  const [cifInfo, setCifInfo] = useState(null);
+  const [cifChecking, setCifChecking] = useState(false);
+  const [requesting, setRequesting] = useState(false);
 
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -78,8 +103,8 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     setContainerSize(c?.containerSize || 'ft20');
     setCurrency(c?.currency || 'USD');
     setPriceBasis(c?.priceBasis || 'fob');
+    setCifFromPort(c?.cifFromPort || CIF_DEFAULT_FROM_PORT);
     setCifPort(c?.cifPort || '');
-    setCifCharge(c?.cifCharge || '');
     setSelection(
       Object.fromEntries(
         (lead.rates || [])
@@ -170,7 +195,78 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
 
   const isCif = priceBasis === 'cif';
   const selectedCount = Object.keys(selection).length;
-  const cifReady = !isCif || (cifPort.trim() !== '' && Number(cifCharge) > 0);
+
+  // ---------- CIF rate for the route ----------
+  const fromName = cifFromPort.trim() || CIF_DEFAULT_FROM_PORT;
+  const toName = cifPort.trim();
+  const routeFilled = toName.length >= 2;
+  const routeKey = `${fromName.toLowerCase()}|${toName.toLowerCase()}|${fobVariant}|${currency}`;
+  const watchingRate = isCif && !locked && routeFilled;
+
+  const checkCifRate = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setCifChecking(true);
+    try {
+      const { data } = await api.get('/cif-rates/lookup', {
+        params: { fromPort: fromName, toPort: toName, loadOption: fobVariant, currency },
+      });
+      setCifInfo({ key: routeKey, ...data.data });
+    } catch (err) {
+      if (!silent) {
+        setCifInfo(null);
+        toast.error(apiError(err));
+      }
+    } finally {
+      if (!silent) setCifChecking(false);
+    }
+  }, [fromName, toName, fobVariant, currency, routeKey]);
+
+  // Look the rate up once the route is typed (debounced), then keep checking:
+  // it can arrive, be replaced or lapse while the step is open.
+  useEffect(() => {
+    if (!watchingRate) return undefined;
+    const first = setTimeout(() => checkCifRate(), 400);
+    const poll = setInterval(() => {
+      if (!document.hidden) checkCifRate({ silent: true });
+    }, CIF_POLL_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(poll);
+    };
+  }, [watchingRate, checkCifRate]);
+
+  // The two dropdowns: Indian ports to load at, ports outside India to quote to.
+  const ports = usePorts(isCif);
+
+  const rateInfo = watchingRate && cifInfo?.key === routeKey ? cifInfo : null;
+  const liveRate =
+    rateInfo?.live && new Date(rateInfo.live.validUntil).getTime() > Date.now() ? rateInfo.live : null;
+  const pendingRate = !liveRate ? rateInfo?.pending : null;
+  const iAsked = Boolean(
+    pendingRate?.requests?.some((r) => String(r.by?._id || r.by) === String(user?._id) && String(r.lead || '') === String(lead._id))
+  );
+
+  const requestCifRate = async () => {
+    setRequesting(true);
+    try {
+      const { data } = await api.post('/cif-rates/requests', {
+        fromPort: fromName, toPort: toName, loadOption: fobVariant, leadId: lead._id,
+      });
+      toast.success(data.message);
+      await checkCifRate({ silent: true });
+      ports.refresh(); // a port typed for the first time is a choice from now on
+    } catch (err) {
+      toast.error(apiError(err));
+    } finally {
+      setRequesting(false);
+    }
+  };
+
+  // A confirmed (locked) CIF shipment shows the rate it was priced with.
+  const lockedCif = locked && cfg?.priceBasis === 'cif' ? cfg : null;
+  const lockedCifExpired =
+    Boolean(lockedCif) && !(lockedCif.cifRateValidUntil && new Date(lockedCif.cifRateValidUntil).getTime() > Date.now());
+
+  const cifReady = !isCif || Boolean(liveRate);
   const ready = selectedCount > 0 && cifReady;
 
   // Switching FOB <-> CIF swaps the standard clauses, unless they were edited.
@@ -187,7 +283,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     ...(loadingType === 'full' ? { containerSize } : {}),
     currency,
     priceBasis,
-    ...(isCif ? { cifPort: cifPort.trim(), cifCharge } : {}),
+    ...(isCif ? { cifFromPort: fromName, cifPort: toName } : {}),
     lines: Object.entries(selection).map(([rateItemId, l]) => ({
       rateItemId,
       qty: l.qty,
@@ -274,30 +370,163 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             {isCif && (
               <>
                 <div className="space-y-2">
-                  <Label htmlFor="cif-port">Destination port</Label>
-                  <Input
-                    id="cif-port"
-                    placeholder="e.g. Jebel Ali"
-                    maxLength={80}
-                    value={cifPort}
+                  <Label htmlFor="cif-from">From port (India)</Label>
+                  <PortCombobox
+                    id="cif-from"
+                    kind="Indian port"
+                    options={ports.indian}
+                    placeholder="Select the Indian port…"
+                    value={cifFromPort}
                     disabled={locked}
-                    onChange={(e) => { setCifPort(e.target.value); invalidate(); }}
+                    onChange={(v) => { setCifFromPort(v); invalidate(); }}
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="cif-charge">Freight + insurance ({currency})</Label>
-                  <Input
-                    id="cif-charge"
-                    type="number" min="0" step="any"
-                    placeholder={`Total, in ${currency}`}
-                    value={cifCharge}
+                  <Label htmlFor="cif-port">To port (outside India)</Label>
+                  <PortCombobox
+                    id="cif-port"
+                    kind="destination port"
+                    options={ports.overseas}
+                    placeholder="Search port or country…"
+                    value={cifPort}
                     disabled={locked}
-                    onChange={(e) => { setCifCharge(e.target.value); invalidate(); }}
+                    onChange={(v) => { setCifPort(v); invalidate(); }}
                   />
                 </div>
               </>
             )}
           </div>
+
+          {/* ---------- CIF rate for the route (entered by the CIF rate user) ---------- */}
+          {isCif && !locked && (
+            <div className="mt-4">
+              {!routeFilled ? (
+                <div className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground flex items-start gap-2">
+                  <Anchor className="h-4 w-4 mt-0.5 shrink-0" />
+                  Choose the destination port to check the CIF rate for the route. The freight + insurance amount comes
+                  from the CIF rate desk — it is not typed here.
+                </div>
+              ) : !rateInfo ? (
+                <div className="rounded-lg border p-3 text-sm text-muted-foreground flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Checking the CIF rate for {fromName} → {toName}…
+                </div>
+              ) : liveRate ? (
+                <div className="rounded-lg border border-emerald-300/70 bg-emerald-50 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2">
+                      <CircleCheck className="h-4 w-4 mt-0.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <div>
+                        <p className="text-sm font-semibold">
+                          Freight + insurance: {fmtMoney(liveRate.amount, liveRate.currency)}
+                          {liveRate.currency !== currency && rateInfo.charge !== null && (
+                            <span className="font-normal text-muted-foreground"> = {fmtMoney(rateInfo.charge, currency)} at today&rsquo;s rate</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {liveRate.fromPort} → {liveRate.toPort} · {CIF_LOAD_LABELS[liveRate.loadOption]}
+                          {liveRate.quotedBy?.name ? ` · entered by ${liveRate.quotedBy.name}` : ''}
+                        </p>
+                        {liveRate.note && <p className="text-xs text-muted-foreground mt-0.5">Note: {liveRate.note}</p>}
+                      </div>
+                    </div>
+                    <Badge variant="secondary" className="whitespace-nowrap">
+                      Valid until {formatDateTime(liveRate.validUntil)} · {timeLeft(liveRate.validUntil)}
+                    </Badge>
+                  </div>
+                </div>
+              ) : pendingRate ? (
+                <div className="rounded-lg border border-amber-300/70 bg-amber-50 p-3 dark:border-amber-400/30 dark:bg-amber-400/10">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2">
+                      <Clock className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <p className="text-sm font-semibold">Waiting for the CIF rate</p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {pendingRate.fromPort} → {pendingRate.toPort} · {CIF_LOAD_LABELS[pendingRate.loadOption]} · asked{' '}
+                          {formatDateTime(pendingRate.requests?.[0]?.at || pendingRate.createdAt)}
+                          {pendingRate.requests?.length ? ` by ${[...new Set(pendingRate.requests.map((r) => r.by?.name).filter(Boolean))].join(', ')}` : ''}.
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {rateInfo.deskUsers?.length
+                            ? `${rateInfo.deskUsers.join(', ')} will enter it${iAsked ? ' — you will get a notification, and this page updates by itself.' : '.'}`
+                            : 'No CIF rate user is assigned yet — ask an admin to tick “CIF Rate Desk” on a user.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {!iAsked && (
+                        <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
+                          {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
+                          Notify me too
+                        </Button>
+                      )}
+                      <Button type="button" size="sm" variant="outline" onClick={() => checkCifRate()} disabled={cifChecking}>
+                        <RefreshCw className={cifChecking ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} /> Check again
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-lg border p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-start gap-2">
+                      <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <p className="text-sm font-semibold">
+                          No valid CIF rate for {fromName} → {toName} · {CIF_LOAD_LABELS[fobVariant]}
+                        </p>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {rateInfo.last
+                            ? `The last rate, ${fmtMoney(rateInfo.last.amount, rateInfo.last.currency)}, ${rateInfo.last.supersededAt ? 'was replaced' : 'expired'} on ${formatDateTime(rateInfo.last.supersededAt || rateInfo.last.validUntil)}.`
+                            : 'No rate has been entered for this route yet.'}{' '}
+                          Rates are valid for {rateInfo.validHours || 48} hours once entered.
+                          {!rateInfo.deskUsers?.length && ' No CIF rate user is assigned yet — an admin has to tick “CIF Rate Desk” on a user.'}
+                        </p>
+                      </div>
+                    </div>
+                    <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
+                      {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
+                      Request CIF rate
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* A confirmed CIF shipment: the rate it was priced with. */}
+          {lockedCif && (
+            <div className="mt-4 rounded-lg border p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold">
+                    Freight + insurance: {fmtMoney(lockedCif.cifCharge, lockedCif.currency)}
+                    {lockedCif.cifRateCurrency && lockedCif.cifRateCurrency !== lockedCif.currency && (
+                      <span className="font-normal text-muted-foreground"> (from {fmtMoney(lockedCif.cifRateAmount, lockedCif.cifRateCurrency)})</span>
+                    )}
+                  </p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {lockedCif.cifFromPort || CIF_DEFAULT_FROM_PORT} → {lockedCif.cifPort}
+                    {lockedCif.cifRateBy ? ` · entered by ${lockedCif.cifRateBy}` : ''}
+                    {!lockedCif.cifRateValidUntil && ' · priced before CIF rates moved to the rate desk'}
+                  </p>
+                  {lockedCifExpired && (
+                    <p className="text-xs text-muted-foreground mt-0.5">
+                      The kit already generated stays as it is. To issue it again, click Edit, get a fresh rate for the
+                      route and confirm the shipment.
+                    </p>
+                  )}
+                </div>
+                {lockedCif.cifRateValidUntil && (
+                  <Badge variant={lockedCifExpired ? 'outline' : 'secondary'} className="whitespace-nowrap">
+                    {lockedCifExpired
+                      ? `Rate expired ${formatDateTime(lockedCif.cifRateValidUntil)}`
+                      : `Valid until ${formatDateTime(lockedCif.cifRateValidUntil)} · ${timeLeft(lockedCif.cifRateValidUntil)}`}
+                  </Badge>
+                )}
+              </div>
+            </div>
+          )}
           <p className="mt-3 text-xs text-muted-foreground">
             FOB Nhava Sheva · standard mixed-load pricing
             {fobInfo
@@ -305,7 +534,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
               : ''}
             .{' '}
             {isCif
-              ? "CIF adds the freight + insurance amount, split equally across the selected products and spread over each product's quantity, so enter the real shipment quantities."
+              ? "CIF adds the freight + insurance for the route — entered by the CIF rate desk and valid for 48 hours — split equally across the selected products and spread over each product's quantity, so enter the real shipment quantities."
               : 'Ocean freight & insurance are quoted separately.'}
           </p>
         </div>
@@ -460,7 +689,13 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
           )}
           {!ready && (
             <span className="text-sm text-muted-foreground">
-              {selectedCount === 0 ? 'Pick at least one product to continue.' : 'Enter the CIF destination port and freight + insurance amount.'}
+              {lockedCif
+                ? 'The confirmed figures are on the generated CIF price list.'
+                : selectedCount === 0
+                  ? 'Pick at least one product to continue.'
+                  : !routeFilled
+                    ? 'Choose the CIF destination port.'
+                    : 'A CIF kit needs a valid rate from the CIF rate desk for this route.'}
             </span>
           )}
         </div>
@@ -555,6 +790,12 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                 </span>
               </div>
               <p className="text-xs text-muted-foreground text-right">{preview.summary.freightLabel}.</p>
+              {previewCif && preview.config.cif.validUntil && (
+                <p className="text-xs text-muted-foreground text-right">
+                  CIF rate{preview.config.cif.rateBy ? ` entered by ${preview.config.cif.rateBy}` : ''} · valid until{' '}
+                  {formatDateTime(preview.config.cif.validUntil)}.
+                </p>
+              )}
               {preview.summary.totalWeightKg !== null && (
                 <p className="text-xs text-muted-foreground text-right">
                   Quantities listed: {preview.summary.totalWeightKg.toLocaleString('en-IN')} kg

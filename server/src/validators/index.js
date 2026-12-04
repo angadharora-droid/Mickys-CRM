@@ -60,7 +60,7 @@ const createUserBase = z.object({
   role: z.enum(['admin', 'sales_exec', 'pr_manager']),
   // Module assignments — which app sections the user can access.
   modules: z
-    .array(z.enum(['leads', 'sales_orders', 'invoicing', 'dispatch']))
+    .array(z.enum(['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates']))
     .min(1, 'Assign at least one module')
     .optional(),
   employeeCode: z.string().min(1).max(20).optional().or(z.literal('')),
@@ -331,11 +331,13 @@ const requireCountryOffFob = [
   { message: 'Destination country is required', path: ['countryId'] },
 ];
 
-// CIF is a price basis of the FOB rate type: it needs the named destination
-// port and the freight + insurance amount that gets split across the lines.
+// CIF is a price basis of the FOB rate type: the sales executive names the
+// route (port of loading -> destination port). The freight + insurance amount
+// is never sent by the client — it is the CIF rate user's rate for that route
+// (cifRate.service), looked up on the server.
 const requireCifDetails = [
-  (v) => v.priceBasis !== 'cif' || (v.rateType === 'fob' && Boolean(v.cifPort) && v.cifCharge > 0),
-  { message: 'CIF needs a destination port and a freight + insurance amount above zero', path: ['cifCharge'] },
+  (v) => v.priceBasis !== 'cif' || (v.rateType === 'fob' && Boolean(v.cifPort)),
+  { message: 'CIF needs the destination port', path: ['cifPort'] },
 ];
 
 const exportShipmentBase = z.object({
@@ -345,12 +347,9 @@ const exportShipmentBase = z.object({
   countryId: objectId.optional(),
   currency: z.enum(EXPORT_CURRENCIES),
   priceBasis: z.enum(['fob', 'cif']).default('fob'),
+  // Port of loading (defaults to Nhava Sheva) and destination port.
+  cifFromPort: z.string().trim().max(80).optional(),
   cifPort: z.string().trim().max(80).optional(),
-  // Freight + insurance in the quote currency ('' / null = not entered).
-  cifCharge: z.preprocess(
-    (v) => (v === null || v === '' ? undefined : v),
-    z.coerce.number().min(0).optional()
-  ),
   lines: z.array(exportLineSchema).min(1, 'Select at least one product'),
 });
 
@@ -366,6 +365,34 @@ const exportConfirmSchema = exportShipmentBase
   .refine(...requireContainerOnFullLoad)
   .refine(...requireCountryOffFob)
   .refine(...requireCifDetails);
+
+// ---------- CIF rates ----------
+const cifLoadOption = z.enum(['ft20', 'ft40', 'ton5']);
+
+// A sales executive asking the CIF rate user for a route's rate.
+const cifRateRequestSchema = z.object({
+  fromPort: z.string().trim().max(80).optional().or(z.literal('')),
+  toPort: z.string().trim().min(2, 'Enter the destination port').max(80),
+  loadOption: cifLoadOption,
+  leadId: objectId.optional(),
+});
+
+// The CIF rate user entering a rate: either for a request / earlier rate
+// (rateId — its route is used) or for a route typed in full.
+const cifRateEntrySchema = z
+  .object({
+    rateId: objectId.optional(),
+    fromPort: z.string().trim().max(80).optional().or(z.literal('')),
+    toPort: z.string().trim().max(80).optional().or(z.literal('')),
+    loadOption: cifLoadOption.optional(),
+    amount: z.coerce.number().positive('Enter the freight + insurance amount'),
+    currency: z.enum(EXPORT_CURRENCIES),
+    note: z.string().trim().max(300).optional().or(z.literal('')),
+  })
+  .refine((v) => Boolean(v.rateId) || (Boolean(v.toPort) && Boolean(v.loadOption)), {
+    message: 'Enter the destination port and the load option',
+    path: ['toPort'],
+  });
 
 // ---------- Settings ----------
 const exportContainerSchema = z.object({
@@ -801,6 +828,8 @@ module.exports = {
   exchangeRatesSchema,
   exportRateCardSchema,
   exportConfirmSchema,
+  cifRateRequestSchema,
+  cifRateEntrySchema,
   pushSubscribeSchema,
   pushUnsubscribeSchema,
   stockAvailabilitySchema,

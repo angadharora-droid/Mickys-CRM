@@ -135,7 +135,7 @@ const CIF_RATE_CARD_TERMS = [
   'Freight and insurance are as quoted for the booking date; any change in freight, surcharges or insurance before shipment is passed on at actuals.',
   'Rates are based on one standard mixed-load consignment with approximately 18 MT saleable payload per FCL.',
   'Minimum commercial order: one mixed-load FCL, subject to minimum SKU quantities.',
-  'Rates are valid for 48 hours from the card date only.',
+  'Rates are valid for 48 hours from the card date, or until the "CIF Rates Valid Until" time printed on this card, whichever is earlier.',
   'Exports are zero-rated under GST (supply under LUT); prices exclude destination-country duties, taxes, port handling and clearance charges.',
   'Subject to Nagpur jurisdiction.',
 ];

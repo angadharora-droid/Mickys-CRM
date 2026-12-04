@@ -20,6 +20,7 @@ import FollowUps from '@/pages/FollowUps';
 import Reports from '@/pages/Reports';
 import RateMaster from '@/pages/rate-master/RateMaster';
 import ExportKit from '@/pages/export/ExportKit';
+import CifRates from '@/pages/export/CifRates';
 import UsersPage from '@/pages/users/Users';
 import ActivityLogs from '@/pages/ActivityLogs';
 import ChangePassword from '@/pages/ChangePassword';
@@ -45,7 +46,7 @@ function NoAccess() {
       <EmptyState
         icon={ShieldOff}
         title="No module assigned to your account"
-        description="Ask an admin to assign you a module (Leads CRM, Sales Orders, Invoicing or Dispatch) under Users."
+        description="Ask an admin to assign you a module (Leads CRM, Sales Orders, Invoicing, Dispatch or the CIF Rate Desk) under Users."
       />
     </Card>
   );
@@ -120,6 +121,15 @@ export default function App() {
           element={
             <ProtectedRoute roles={[ROLES.ADMIN]}>
               <ExportKit />
+            </ProtectedRoute>
+          }
+        />
+        {/* The CIF rate desk: the rate user's queue (admins can read it). */}
+        <Route
+          path="/cif-rates"
+          element={
+            <ProtectedRoute module={MODULES.CIF_RATES}>
+              <CifRates />
             </ProtectedRoute>
           }
         />

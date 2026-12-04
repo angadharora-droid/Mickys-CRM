@@ -102,8 +102,18 @@ const exportConfigSchema = new mongoose.Schema(
     // amount (in the quote currency) to the named port, split equally across
     // the product lines. 'fob' keeps the plain FOB Nhava Sheva card.
     priceBasis: { type: String, enum: ['fob', 'cif'], default: 'fob' },
+    cifFromPort: { type: String, trim: true, default: '' },
     cifPort: { type: String, trim: true, default: '' },
     cifCharge: { type: Number, default: 0 },
+    // The CIF rate user's rate the charge was taken from (cifRate.service),
+    // frozen with the shipment: the amount as entered, who entered it and
+    // until when it holds. A kit can be built again only while it holds; blank
+    // on shipments confirmed before rates moved to the rate desk.
+    cifRateId: { type: mongoose.Schema.Types.ObjectId, ref: 'CifRate' },
+    cifRateAmount: { type: Number, default: 0 },
+    cifRateCurrency: { type: String, default: '' },
+    cifRateBy: { type: String, default: '' },
+    cifRateValidUntil: { type: Date, default: null },
   },
   { _id: false }
 );

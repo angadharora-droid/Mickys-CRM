@@ -23,13 +23,18 @@ export const MODULES = {
   SALES_ORDERS: 'sales_orders',
   INVOICING: 'invoicing',
   DISPATCH: 'dispatch',
+  CIF_RATES: 'cif_rates',
 };
 
+// `strict` marks the one assignment an admin does not get automatically: the
+// CIF rate desk. Admins can open its screen, but entering a rate needs the box
+// ticked on the account itself (see canEnterCifRates).
 export const MODULE_OPTIONS = [
   { value: 'leads', label: 'Leads CRM' },
   { value: 'sales_orders', label: 'Sales Order Generation' },
   { value: 'invoicing', label: 'Invoicing (Accounts)' },
   { value: 'dispatch', label: 'Dispatch' },
+  { value: 'cif_rates', label: 'CIF Rate Desk (enters export freight rates)', strict: true },
 ];
 
 /** Does this user have access to a module? Admins always do. */
@@ -41,6 +46,22 @@ export const hasModule = (user, moduleName) => {
 };
 
 export const hasAnyModule = (user, names) => names.some((m) => hasModule(user, m));
+
+/**
+ * Only the CIF rate user enters CIF rates — no admin bypass here (mirrors the
+ * server's isRateUser): the module must be ticked on the account itself.
+ */
+export const canEnterCifRates = (user) => Boolean(user?.modules?.includes(MODULES.CIF_RATES));
+
+// CIF freight rates are quoted per route and load option (mirrors the server's
+// cifRate.service); Nhava Sheva is the port the FOB prices are costed to.
+export const CIF_DEFAULT_FROM_PORT = 'Nhava Sheva';
+export const CIF_LOAD_OPTIONS = [
+  { value: 'ft20', label: '20 ft FCL' },
+  { value: 'ft40', label: '40 ft FCL' },
+  { value: 'ton5', label: '5 Ton Mixed Load' },
+];
+export const CIF_LOAD_LABELS = Object.fromEntries(CIF_LOAD_OPTIONS.map((o) => [o.value, o.label]));
 
 /** The three desks that read the order pipeline. */
 export const PIPELINE_MODULES = [MODULES.SALES_ORDERS, MODULES.INVOICING, MODULES.DISPATCH];
@@ -315,7 +336,7 @@ export const DEFAULT_CIF_TERMS = [
   'Freight and insurance are as quoted for the booking date; any change in freight, surcharges or insurance before shipment is passed on at actuals.',
   'Rates are based on one standard mixed-load consignment with approximately 18 MT saleable payload per FCL.',
   'Minimum commercial order: one mixed-load FCL, subject to minimum SKU quantities.',
-  'Rates are valid for 48 hours from the card date only.',
+  'Rates are valid for 48 hours from the card date, or until the "CIF Rates Valid Until" time printed on this card, whichever is earlier.',
   'Exports are zero-rated under GST (supply under LUT); prices exclude destination-country duties, taxes, port handling and clearance charges.',
   'Subject to Nagpur jurisdiction.',
 ];

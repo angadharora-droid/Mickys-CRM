@@ -17,6 +17,7 @@ const activity = require('../controllers/activity.controller');
 const settings = require('../controllers/settings.controller');
 const emailSettings = require('../controllers/emailSettings.controller');
 const exportKit = require('../controllers/export.controller');
+const cifRates = require('../controllers/cifRate.controller');
 const pushCtrl = require('../controllers/push.controller');
 const notifications = require('../controllers/notification.controller');
 const reports = require('../controllers/report.controller');
@@ -145,6 +146,18 @@ router.put('/export/exchange-rates', authenticate, authorize(ADMIN), validate(v.
 // Live shipment preview used by the lead export step. Generation itself runs
 // through the lead pipeline (PUT /leads/:id/export-config → generated kit).
 router.post('/export/rate-card/preview', authenticate, validate(v.exportRateCardSchema), exportKit.previewRateCard);
+
+// ---------- CIF rates (export freight + insurance) ----------
+// A sales executive quoting CIF names the route and asks for its rate; only
+// the CIF rate user enters one, and it stays usable for 48 hours. The lookup
+// and the request belong to the Leads CRM (the export step); the queue is the
+// rate desk's screen, readable by admins. Entering a rate is the one write an
+// admin cannot do without the module ticked on their own account.
+router.get('/cif-rates/lookup', authenticate, requireAnyModule('leads', 'cif_rates'), cifRates.lookupRate);
+router.get('/cif-rates/ports', authenticate, requireAnyModule('leads', 'cif_rates'), cifRates.listPorts);
+router.post('/cif-rates/requests', authenticate, requireModule('leads'), validate(v.cifRateRequestSchema), cifRates.requestRate);
+router.get('/cif-rates', authenticate, requireModule('cif_rates'), cifRates.listRates);
+router.post('/cif-rates', authenticate, cifRates.requireRateUser, validate(v.cifRateEntrySchema), cifRates.enterRate);
 
 // ---------- Sales Order module: Tally stock mirror ----------
 // Sync accepts the Mickys Stock Export XML either from a signed-in admin

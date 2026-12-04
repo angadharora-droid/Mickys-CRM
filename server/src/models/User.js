@@ -6,8 +6,10 @@ const ROLES = ['admin', 'sales_exec', 'pr_manager'];
 
 // App sections a user can be assigned to. Admins see everything regardless;
 // everyone else only reaches the modules listed on their account.
-// 'invoicing' and 'dispatch' are reserved for the upcoming modules.
-const MODULES = ['leads', 'sales_orders', 'invoicing', 'dispatch'];
+// 'cif_rates' is the CIF rate desk: the account that enters export freight
+// rates. It is the one module an admin does not get automatically — entering a
+// rate needs it ticked on the account itself (cifRate.service isRateUser).
+const MODULES = ['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates'];
 
 // bcrypt work factor. 12 is a sensible 2020s default; the cost is embedded in
 // each hash, so raising it doesn't invalidate passwords hashed at a lower cost.

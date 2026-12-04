@@ -29,6 +29,7 @@ const Setting = require('../models/Setting');
 const ApiError = require('../utils/ApiError');
 const brand = require('../config/brand');
 const content = require('../config/kitContent');
+const cifRates = require('./cifRate.service');
 
 const RATE_TYPES = ['distributor', 'institution', 'fob'];
 const LOADING_TYPES = ['full', 'part'];
@@ -219,7 +220,19 @@ function buildFobCard({ loadingType, containerSize, country, currency, lines, fx
       l.exportRateInr = round2(l.baseRateInr + addon * fxRate);
       l.cartonPriceInr = l.unitsPerCarton ? round2(l.exportRateInr * l.unitsPerCarton) : null;
     });
-    cifInfo = { port, charge, chargeInr: round2(charge * fxRate), sharePerLine: roundCur(sharePerLine) };
+    cifInfo = {
+      port,
+      fromPort: String(cif.fromPort || '').trim() || cifRates.DEFAULT_FROM_PORT,
+      charge,
+      chargeInr: round2(charge * fxRate),
+      sharePerLine: roundCur(sharePerLine),
+      // The CIF rate user's rate behind the charge, and until when it holds
+      // (absent on shipments confirmed before rates moved to the rate desk).
+      rateAmount: Number(cif.rateAmount) || null,
+      rateCurrency: cif.rateCurrency || '',
+      rateBy: cif.rateBy || '',
+      validUntil: cif.validUntil || null,
+    };
   }
   const totalQty = computed.reduce((s, l) => s + l.qty, 0);
   if (!(goodsValueInr > 0)) throw ApiError.badRequest('The shipment has no value — check the rates');
@@ -303,9 +316,24 @@ function buildFobCard({ loadingType, containerSize, country, currency, lines, fx
   };
 }
 
-/** The CIF part of a shipment request / snapshot, or null for plain FOB. */
+/**
+ * The CIF part of a lead's frozen shipment snapshot, or null for plain FOB.
+ * The charge was fixed in the quote currency when the shipment was confirmed
+ * (from the CIF rate user's rate), so a kit rebuilt later prints the same
+ * freight it was quoted with.
+ */
 const cifFrom = (src) =>
-  src?.priceBasis === 'cif' ? { port: src.cifPort, charge: Number(src.cifCharge) || 0 } : null;
+  src?.priceBasis === 'cif'
+    ? {
+        port: src.cifPort,
+        fromPort: src.cifFromPort,
+        charge: Number(src.cifCharge) || 0,
+        rateAmount: src.cifRateAmount,
+        rateCurrency: src.cifRateCurrency,
+        rateBy: src.cifRateBy,
+        validUntil: src.cifRateValidUntil,
+      }
+    : null;
 
 /** Standard terms for a FOB-master card when the lead has none of its own. */
 const fobTermsFor = (settings, isCif) =>
@@ -489,7 +517,7 @@ async function resolveLines(rateType, lines) {
 
 /** Standalone computation (preview): live country doc + current settings/FX.
  *  FOB cards are destination-independent, so no country is involved there. */
-async function computeRateCard({ rateType, loadingType, containerSize, countryId, currency, lines, priceBasis, cifPort, cifCharge }) {
+async function computeRateCard({ rateType, loadingType, containerSize, countryId, currency, lines, priceBasis, cifFromPort, cifPort }) {
   const [settings, fxDoc, country] = await Promise.all([
     Setting.getGlobal(),
     ExchangeRate.getGlobal(),
@@ -511,6 +539,15 @@ async function computeRateCard({ rateType, loadingType, containerSize, countryId
   if (rateType === 'fob') {
     const variant = fobVariantKey(loadingType, containerSize);
     const resolved = await resolveFobLines(lines, settings.export?.fob, variant);
+    // CIF: the freight + insurance is the CIF rate user's rate in force for
+    // the route (never an amount sent by the client) — no valid rate, no card.
+    const cif =
+      priceBasis === 'cif'
+        ? await cifRates.resolveForShipment(
+            { fromPort: cifFromPort, toPort: cifPort, loadingType, containerSize, currency },
+            fxDoc
+          )
+        : null;
     return buildFobCard({
       loadingType,
       containerSize,
@@ -519,7 +556,7 @@ async function computeRateCard({ rateType, loadingType, containerSize, countryId
       lines: resolved,
       fxDoc,
       assumptions: fobAssumptions(settings.export?.fob, variant),
-      cif: cifFrom({ priceBasis, cifPort, cifCharge }),
+      cif,
       rateCardTerms: fobTermsFor(settings, priceBasis === 'cif'),
     });
   }
@@ -905,8 +942,12 @@ function fobBasisCard(doc, y, card) {
     ['Standard Payload', `${(a.payloadKg / 1000).toLocaleString('en-IN')} MT saleable product per FCL`],
     ...(cif
       ? [
-          ['Freight & Insurance', `${money(cif.charge, config.currency)} to ${cif.port}`],
+          ['Route', `${cif.fromPort} to ${cif.port}`],
+          ['Freight & Insurance', money(cif.charge, config.currency)],
           ['Freight Split', `Equally across the ${n} product${n === 1 ? '' : 's'} · ${money(cif.sharePerLine, config.currency)} each`],
+          // The freight rate holds for 48 hours from when it was entered, which
+          // can end before the card's own validity — so the hour is printed.
+          ...(cif.validUntil ? [['CIF Rates Valid Until', cifRates.dateTimeLabel(cif.validUntil)]] : []),
         ]
       : []),
     // FOB prices are destination-independent; a country appears only on legacy

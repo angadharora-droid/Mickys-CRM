@@ -15,6 +15,7 @@ const { sendKitEmail } = require('../services/email.service');
 const { generateKit, buildZip, getBrochureBuffer, BROCHURE_PATH, KITS_DIR } = require('../services/kit.service');
 const ExportCountry = require('../models/ExportCountry');
 const exportKitService = require('../services/exportKit.service');
+const cifRateService = require('../services/cifRate.service');
 const { canonicalCity, stateForCity } = require('../config/indianCities');
 const { ensureCustomCities, cityOptions, addCity: addCityToList } = require('../services/city.service');
 const { uploadBuffer, deleteFiles, openDownloadStream, getBuffer } = require('../services/fileStore.service');
@@ -156,6 +157,27 @@ function assertNotLocked(lead) {
  */
 function markEditedIfGenerated(lead) {
   if (lead.generatedAt) lead.editedAfterGeneration = true;
+}
+
+/**
+ * A CIF kit can be issued again only while the freight rate it was confirmed
+ * with still holds — 48 hours from when the CIF rate user entered it. Past
+ * that the documents already generated stay as they are (downloads and email
+ * don't come through here), but building the kit again means confirming the
+ * shipment against a fresh rate. Shipments confirmed before rates moved to
+ * the rate desk carry no validity and count as expired.
+ */
+function assertCifRateLive(lead) {
+  const cfg = lead.exportConfig;
+  if (lead.kitType !== 'export' || cfg?.priceBasis !== 'cif') return;
+  const until = cfg.cifRateValidUntil;
+  if (until && new Date(until).getTime() > Date.now()) return;
+  const route = `${cfg.cifFromPort || cifRateService.DEFAULT_FROM_PORT} → ${cfg.cifPort}`;
+  throw ApiError.badRequest(
+    until
+      ? `The CIF rate on this shipment expired on ${cifRateService.dateTimeLabel(until)}. Request a fresh rate for ${route}, then confirm the shipment again.`
+      : `This CIF shipment was priced before CIF rates moved to the rate desk. Request a rate for ${route}, then confirm the shipment again.`
+  );
 }
 
 /**
@@ -938,7 +960,7 @@ const confirmRates = asyncHandler(async (req, res) => {
 // selected products + the destination's commercials onto the lead, then
 // auto-generate the kit — the export counterpart of confirmRates)
 const confirmExportConfig = asyncHandler(async (req, res) => {
-  const { rateType, loadingType, containerSize, countryId, currency, lines, customTerms, priceBasis, cifPort, cifCharge } = req.body;
+  const { rateType, loadingType, containerSize, countryId, currency, lines, customTerms, priceBasis, cifFromPort, cifPort } = req.body;
   // CIF is a price basis of the FOB card only (the validator enforces it).
   const isCif = rateType === 'fob' && priceBasis === 'cif';
   const lead = await Lead.findById(req.params.id);
@@ -954,6 +976,14 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     country = await ExportCountry.findById(countryId);
     if (!country || !country.isActive) throw ApiError.badRequest('Unknown or inactive destination country');
   }
+
+  // CIF: the executive names the route only. The freight + insurance is the
+  // CIF rate user's rate in force for it (valid 48 hours), converted to the
+  // quote currency at today's exchange rate — with no valid rate there is no
+  // CIF kit, and this throws before anything on the lead is touched.
+  const cif = isCif
+    ? await cifRateService.resolveForShipment({ fromPort: cifFromPort, toPort: cifPort, loadingType, containerSize, currency })
+    : null;
 
   // Resolve + validate every line against the backing master. Weights default
   // to the parsed pack size; a rate override is bounded by MRP like the
@@ -1047,8 +1077,14 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     cirPercent: country?.cirPercent || 0,
     partLoadFreightPerKg: country?.partLoadFreightPerKg || 0,
     priceBasis: isCif ? 'cif' : 'fob',
-    cifPort: isCif ? cifPort : '',
-    cifCharge: isCif ? cifCharge : 0,
+    cifFromPort: cif?.fromPort || '',
+    cifPort: cif?.port || '',
+    cifCharge: cif?.charge || 0,
+    cifRateId: cif?.rate._id,
+    cifRateAmount: cif?.rateAmount || 0,
+    cifRateCurrency: cif?.rateCurrency || '',
+    cifRateBy: cif?.rateBy || '',
+    cifRateValidUntil: cif?.validUntil || null,
   };
   applyCustomTerms(lead, customTerms);
   if (edits.length) lead.rateEditLog.push(...edits);
@@ -1066,7 +1102,10 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     note:
       `Export shipment: ${country ? `${country.name} · ` : ''}` +
       `${rateType === 'fob'
-        ? `${isCif ? `CIF ${cifPort}, ${currency} ${cifCharge} freight & insurance` : 'FOB'} (${card.config.fob?.label || 'standard mixed load'})`
+        ? `${cif
+            ? `CIF ${cif.fromPort} to ${cif.port}, ${currency} ${cif.charge} freight & insurance ` +
+              `(rate by ${cif.rateBy || 'the CIF rate desk'}, valid until ${cifRateService.dateTimeLabel(cif.validUntil)})`
+            : 'FOB'} (${card.config.fob?.label || 'standard mixed load'})`
         : loadingType === 'full' ? `full load (${card.config.container?.label || containerSize})` : 'part load'} · ` +
       `${lead.rates.length} product(s) · ${currency}`,
   });
@@ -1075,7 +1114,7 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
   await logActivity({
     userId: req.user._id, action: 'LEAD_RATES_CONFIRMED', entity: 'Lead', entityId: lead._id,
     details:
-      `${lead.refNumber}: confirmed export shipment${country ? ` to ${country.name}` : isCif ? ` (CIF ${cifPort})` : ' (FOB)'} ` +
+      `${lead.refNumber}: confirmed export shipment${country ? ` to ${country.name}` : cif ? ` (CIF ${cif.port})` : ' (FOB)'} ` +
       `(${lead.rates.length} product(s), ${currency}${edits.length ? `, ${edits.length} rate override(s)` : ''})`,
     ip: req.ip,
   });
@@ -1109,6 +1148,7 @@ const generateLeadKit = asyncHandler(async (req, res) => {
   if (!['rates_confirmed', 'generated', 'delivered'].includes(lead.status)) {
     throw ApiError.badRequest('Confirm the rates before generating the kit');
   }
+  assertCifRateLive(lead);
 
   // Persist any terms edited since the last save so the rebuilt PDFs reflect
   // them — without this, regenerating rebuilds from the previously-saved terms.
@@ -1151,6 +1191,7 @@ const saveTerms = asyncHandler(async (req, res) => {
   // PDFs immediately; otherwise just persist them for the next generation.
   const hadKit = (lead.generatedFiles || []).length > 0;
   if (hadKit) {
+    assertCifRateLive(lead);
     await buildKitFiles(lead);
     lead.editedAfterGeneration = false;
   }

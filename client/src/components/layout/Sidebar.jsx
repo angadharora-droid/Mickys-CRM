@@ -7,6 +7,7 @@ import {
   Contact,
   Tags,
   Ship,
+  Anchor,
   Users,
   ScrollText,
   ClipboardList,
@@ -37,6 +38,8 @@ const NAV_SECTIONS = [
     items: [
       { to: '/rate-master', label: 'Rate Master', icon: Tags, roles: [ROLES.ADMIN] },
       { to: '/export', label: 'Export Settings', icon: Ship, roles: [ROLES.ADMIN] },
+      // The CIF rate desk: route requests from sales and the 48-hour rates.
+      { to: '/cif-rates', label: 'CIF Rates', icon: Anchor, roles: ['*'], module: MODULES.CIF_RATES },
     ],
   },
   {
