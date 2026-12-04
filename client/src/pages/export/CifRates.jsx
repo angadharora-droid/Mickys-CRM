@@ -72,14 +72,17 @@ function Requesters({ requests }) {
   );
 }
 
+const NO_PORTS = { indian: [], overseas: [] };
 const EMPTY_FORM = { fromPort: CIF_DEFAULT_FROM_PORT, toPort: '', loadOption: 'ft20', amount: '', currency: 'USD', note: '' };
 
 /**
  * The rate entry form. With `source` (a waiting request, or a rate being
- * renewed) the route is fixed; without it the rate user types a route to add
- * a rate before anyone has asked.
+ * renewed) the route is fixed. So it is with `route` ({ fromPort, toPort,
+ * loadOption }) — the route a lead's export step is on, when nobody has asked
+ * for it yet. With neither, the rate user picks a route to add a rate before
+ * anyone has asked.
  */
-function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
+export function RateDialog({ open, source, route = null, ports = NO_PORTS, validHours, onClose, onSaved }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [last, setLast] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -87,8 +90,14 @@ function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
   useEffect(() => {
     if (!open) return;
     setLast(null);
+    // What this route was last quoted at, for reference while entering.
+    const fetchLast = (r) =>
+      api.get('/cif-rates/lookup', { params: { fromPort: r.fromPort, toPort: r.toPort, loadOption: r.loadOption } })
+        .then((res) => setLast(res.data.data.last))
+        .catch(() => {});
     if (!source) {
-      setForm(EMPTY_FORM);
+      setForm(route ? { ...EMPTY_FORM, ...route } : EMPTY_FORM);
+      if (route) fetchLast(route);
       return;
     }
     setForm({
@@ -99,17 +108,14 @@ function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
       currency: source.status === 'quoted' ? source.currency : 'USD',
       note: '',
     });
-    // What this route was last quoted at, for reference while entering.
-    if (source.status === 'pending') {
-      api.get('/cif-rates/lookup', { params: { fromPort: source.fromPort, toPort: source.toPort, loadOption: source.loadOption } })
-        .then((r) => setLast(r.data.data.last))
-        .catch(() => {});
-    }
-  }, [open, source]);
+    if (source.status === 'pending') fetchLast(source);
+  }, [open, source, route?.fromPort, route?.toPort, route?.loadOption]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (key) => (e) => setForm((f) => ({ ...f, [key]: e.target.value }));
   const validUntil = new Date(Date.now() + validHours * 60 * 60 * 1000);
-  const ready = Number(form.amount) > 0 && (source || form.toPort.trim().length >= 2);
+  // The route is given (a request, a rate being renewed, or a lead's route).
+  const fixed = source || route;
+  const ready = Number(form.amount) > 0 && (fixed || form.toPort.trim().length >= 2);
 
   const submit = async () => {
     setBusy(true);
@@ -132,7 +138,7 @@ function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
     }
   };
 
-  const title = !source ? 'Add a CIF rate' : source.status === 'pending' ? 'Enter the CIF rate' : 'Enter a new rate for this route';
+  const title = !fixed ? 'Add a CIF rate' : source?.status === 'quoted' ? 'Enter a new rate for this route' : 'Enter the CIF rate';
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
@@ -140,19 +146,19 @@ function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
         className="max-w-lg max-h-[92dvh] overflow-y-auto"
         // Adding a route: the first field is a port dropdown, and focusing it
         // on open would drop its list over the form before anything is read.
-        onOpenAutoFocus={source ? undefined : (e) => { e.preventDefault(); e.currentTarget.focus(); }}
+        onOpenAutoFocus={fixed ? undefined : (e) => { e.preventDefault(); e.currentTarget.focus(); }}
       >
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
-            {source
-              ? `${routeText(source)} · ${CIF_LOAD_LABELS[source.loadOption]}`
+            {fixed
+              ? `${routeText(fixed)} · ${CIF_LOAD_LABELS[fixed.loadOption]}`
               : 'For a route nobody has asked for yet — it is ready the moment a sales executive needs it.'}
           </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          {!source && (
+          {!fixed && (
             <>
               <div className="space-y-1.5">
                 <Label htmlFor="rate-from">From port (India) *</Label>
@@ -224,6 +230,12 @@ function RateDialog({ open, source, ports, validHours, onClose, onSaved }) {
               </p>
             )}
           </div>
+        )}
+        {!source && route && last && (
+          <p className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground">
+            Last rate for this route: {fmtMoney(last.amount, last.currency)}, entered {formatDateTime(last.quotedAt)}
+            {last.quotedBy?.name ? ` by ${last.quotedBy.name}` : ''}.
+          </p>
         )}
 
         <p className="text-xs text-muted-foreground">

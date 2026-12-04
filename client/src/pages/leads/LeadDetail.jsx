@@ -47,7 +47,7 @@ import {
   ClipboardList, Plus, History, UserCog, UserCheck, X, NotebookPen, Phone, MapPin,
   Trophy, ChevronDown, ChevronUp,
 } from 'lucide-react';
-import ExportKitStep from './ExportKitStep';
+import ExportKitStep, { exportDraftOf } from './ExportKitStep';
 import CityCombobox from '@/components/shared/CityCombobox';
 
 const NO_ACTION = '__none__';
@@ -276,8 +276,12 @@ export default function LeadDetail() {
       paymentTerms: lead.customTerms?.paymentTerms || '',
       creditPeriod: lead.customTerms?.creditPeriod || '',
       // Pre-fill with the kit's standard T&C so they can be reviewed and edited.
+      // An export shipment still being put together keeps the clauses of its
+      // draft (they follow the price basis chosen on the export step).
       termsAndConditions:
-        lead.customTerms?.termsAndConditions || (DEFAULT_KIT_TERMS[lead.kitType] || []).join('\n'),
+        exportDraftOf(lead)?.terms ||
+        lead.customTerms?.termsAndConditions ||
+        (DEFAULT_KIT_TERMS[lead.kitType] || []).join('\n'),
       agreementTermsAndConditions:
         lead.customTerms?.agreementTermsAndConditions || agreementTermsText(lead.businessName, lead.kitType),
     });

@@ -108,6 +108,9 @@ function convertAmount(amount, from, to, fxDoc) {
   return round((Number(amount) * inrPer(from)) / inrPer(to));
 }
 
+/** Names of the accounts that enter CIF rates (may be none). */
+const deskUserNames = async () => (await rateUsers()).map((u) => u.name);
+
 /**
  * What the export step shows for a route: the rate in force, else the open
  * request, else the last (expired) rate for reference.
@@ -372,6 +375,7 @@ module.exports = {
   LOAD_LABELS,
   loadOptionFor,
   isRateUser,
+  deskUserNames,
   dateTimeLabel,
   routeOf,
   routeLabel,

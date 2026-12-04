@@ -813,6 +813,7 @@ const selectKitType = asyncHandler(async (req, res) => {
     lead.rates = [];
     lead.rateEditLog = [];
     lead.exportConfig = lead.exportConfig?.countryId ? lead.exportConfig : undefined;
+    lead.exportDraft = undefined;
     lead.customTerms = {
       paymentTerms: settings.kit?.defaultPaymentTerms || '',
       creditPeriod: settings.kit?.defaultCreditPeriod || '',
@@ -852,6 +853,7 @@ const selectKitType = asyncHandler(async (req, res) => {
   lead.rates = items.map((item) => snapshotLine(item, kitType, dspBySku));
   lead.rateEditLog = [];
   lead.exportConfig = undefined; // switching to a domestic kit drops any export snapshot
+  lead.exportDraft = undefined;
   lead.customTerms = {
     paymentTerms: settings.kit?.defaultPaymentTerms || '',
     creditPeriod: settings.kit?.defaultCreditPeriod || '',
@@ -954,6 +956,46 @@ const confirmRates = asyncHandler(async (req, res) => {
 
   const populated = await presentLead(lead);
   res.json({ success: true, data: populated });
+});
+
+// PUT /api/leads/:id/export-draft  (the export step saving its work in
+// progress as the executive goes: price basis, ports, load option, products,
+// quantities and clauses). A CIF quote waits on the rate desk between choosing
+// the route and confirming it, so the step has to open with the same choices
+// when the executive comes back. Nothing is priced or validated against the
+// masters here, and the lead's status, history and updatedAt are untouched.
+const saveExportDraft = asyncHandler(async (req, res) => {
+  const lead = await Lead.findById(req.params.id).select('assignedExecId kitType locked');
+  if (!lead) throw ApiError.notFound('Lead not found');
+  assertCanView(lead, req.user);
+  assertNotLocked(lead);
+  if (lead.kitType !== 'export') throw ApiError.badRequest('Select the export kit before configuring a shipment');
+
+  const d = req.body;
+  const savedAt = new Date();
+  // Conditional on the lead still being open, so a save that lands just after
+  // the shipment was confirmed cannot bring a stale draft back.
+  await Lead.updateOne(
+    { _id: lead._id, kitType: 'export', locked: { $ne: true } },
+    {
+      $set: {
+        exportDraft: {
+          loadingType: d.loadingType,
+          containerSize: d.loadingType === 'full' ? d.containerSize || 'ft20' : '',
+          currency: d.currency,
+          priceBasis: d.priceBasis,
+          cifFromPort: d.cifFromPort || '',
+          cifPort: d.cifPort || '',
+          terms: d.terms || '',
+          lines: d.lines,
+          savedAt,
+          savedBy: req.user._id,
+        },
+      },
+    },
+    { timestamps: false }
+  );
+  res.json({ success: true, data: { savedAt } });
 });
 
 // PUT /api/leads/:id/export-config  (confirm the export shipment: snapshot the
@@ -1086,6 +1128,8 @@ const confirmExportConfig = asyncHandler(async (req, res) => {
     cifRateBy: cif?.rateBy || '',
     cifRateValidUntil: cif?.validUntil || null,
   };
+  // The shipment is confirmed: the work-in-progress copy has done its job.
+  lead.exportDraft = undefined;
   applyCustomTerms(lead, customTerms);
   if (edits.length) lead.rateEditLog.push(...edits);
 
@@ -1963,6 +2007,7 @@ module.exports = {
   selectKitType,
   confirmRates,
   confirmExportConfig,
+  saveExportDraft,
   generateLeadKit,
   saveTerms,
   unlockLead,

@@ -366,6 +366,26 @@ const exportConfirmSchema = exportShipmentBase
   .refine(...requireCountryOffFob)
   .refine(...requireCifDetails);
 
+// The export step's work in progress, saved as the executive goes so it is
+// still there after they leave the lead (e.g. to wait for a CIF rate). It is
+// a draft: lines may be incomplete, and nothing is priced from it.
+const draftNumber = z.preprocess(
+  (v) => (v === '' || v === undefined ? null : v),
+  z.coerce.number().min(0).max(1e9).nullable()
+);
+const exportDraftSchema = z.object({
+  loadingType: z.enum(['full', 'part']),
+  containerSize: z.enum(['ft20', 'ft40']).optional(),
+  currency: z.enum(EXPORT_CURRENCIES),
+  priceBasis: z.enum(['fob', 'cif']),
+  cifFromPort: z.string().trim().max(80).optional().or(z.literal('')),
+  cifPort: z.string().trim().max(80).optional().or(z.literal('')),
+  terms: z.string().max(8000).optional().or(z.literal('')),
+  lines: z
+    .array(z.object({ rateItemId: objectId, qty: draftNumber, unitWeightKg: draftNumber, netRate: draftNumber }))
+    .max(500),
+});
+
 // ---------- CIF rates ----------
 const cifLoadOption = z.enum(['ft20', 'ft40', 'ton5']);
 
@@ -828,6 +848,7 @@ module.exports = {
   exchangeRatesSchema,
   exportRateCardSchema,
   exportConfirmSchema,
+  exportDraftSchema,
   cifRateRequestSchema,
   cifRateEntrySchema,
   pushSubscribeSchema,

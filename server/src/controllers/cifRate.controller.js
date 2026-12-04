@@ -37,6 +37,15 @@ const lookupRate = asyncHandler(async (req, res) => {
   });
 });
 
+// GET /api/cif-rates/desk — who enters CIF rates, and whether the caller is
+// one of them. The export step says so before a route is even chosen.
+const deskInfo = asyncHandler(async (req, res) => {
+  res.json({
+    success: true,
+    data: { deskUsers: await cifRates.deskUserNames(), canEnter: cifRates.isRateUser(req.user), validHours: CifRate.VALID_HOURS },
+  });
+});
+
 // GET /api/cif-rates/ports — port names already used (type-ahead).
 const listPorts = asyncHandler(async (_req, res) => {
   res.json({ success: true, data: await cifRates.listPorts() });
@@ -108,4 +117,4 @@ const enterRate = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { requireRateUser, lookupRate, listPorts, requestRate, listRates, enterRate };
+module.exports = { requireRateUser, lookupRate, deskInfo, listPorts, requestRate, listRates, enterRate };

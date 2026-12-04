@@ -100,6 +100,7 @@ router.delete('/leads/:id', authenticate, leads.deleteLead);
 router.post('/leads/:id/kit-type', authenticate, validate(v.kitTypeSchema), leads.selectKitType);
 router.put('/leads/:id/rates', authenticate, validate(v.ratesConfirmSchema), leads.confirmRates);
 router.put('/leads/:id/export-config', authenticate, validate(v.exportConfirmSchema), leads.confirmExportConfig);
+router.put('/leads/:id/export-draft', authenticate, validate(v.exportDraftSchema), leads.saveExportDraft);
 router.post('/leads/:id/generate', authenticate, generateLimiter, validate(v.generateKitSchema), leads.generateLeadKit);
 router.put('/leads/:id/terms', authenticate, validate(v.saveTermsSchema), leads.saveTerms);
 router.post('/leads/:id/unlock', authenticate, leads.unlockLead);
@@ -155,6 +156,7 @@ router.post('/export/rate-card/preview', authenticate, validate(v.exportRateCard
 // admin cannot do without the module ticked on their own account.
 router.get('/cif-rates/lookup', authenticate, requireAnyModule('leads', 'cif_rates'), cifRates.lookupRate);
 router.get('/cif-rates/ports', authenticate, requireAnyModule('leads', 'cif_rates'), cifRates.listPorts);
+router.get('/cif-rates/desk', authenticate, requireAnyModule('leads', 'cif_rates'), cifRates.deskInfo);
 router.post('/cif-rates/requests', authenticate, requireModule('leads'), validate(v.cifRateRequestSchema), cifRates.requestRate);
 router.get('/cif-rates', authenticate, requireModule('cif_rates'), cifRates.listRates);
 router.post('/cif-rates', authenticate, cifRates.requireRateUser, validate(v.cifRateEntrySchema), cifRates.enterRate);

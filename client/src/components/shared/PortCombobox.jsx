@@ -125,12 +125,14 @@ export default function PortCombobox({ id, value, onChange, options = [], disabl
     setOpen(false);
   };
 
-  // Only a listed port (or an explicit "Use …") is committed; anything else
-  // falls back to the last chosen port.
+  // Only a listed port (or an explicit "Use …") is committed. Leaving the
+  // field with a full name typed, or with text only one port answers to
+  // ("Dubai" → Jebel Ali), picks that port; anything else falls back to the
+  // last chosen port.
   const onBlur = () => {
     setOpen(false);
-    if (!tidy(text)) { setText(value || ''); return; }
-    const match = exact(text);
+    if (!tidy(text) || typedKey === portKey(value)) { setText(value || ''); return; }
+    const match = exact(text) || (typedKey.length >= 3 && filtered.length === 1 ? filtered[0] : null);
     if (match) commit(match.name);
     else setText(value || '');
   };

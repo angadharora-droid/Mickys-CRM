@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
@@ -15,9 +16,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import EmptyState from '@/components/shared/EmptyState';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import PortCombobox, { usePorts } from '@/components/shared/PortCombobox';
+import { RateDialog } from '@/pages/export/CifRates';
 import { CUR_SYMBOL, EXPORT_CURRENCIES, currencyDecimals } from '@/lib/currencies';
-import { CIF_DEFAULT_FROM_PORT, CIF_LOAD_LABELS, DEFAULT_CIF_TERMS, DEFAULT_FOB_TERMS } from '@/lib/constants';
-import { Anchor, BellRing, Calculator, CircleCheck, Clock, Loader2, Package, RefreshCw, Search, Ship, TriangleAlert } from 'lucide-react';
+import { CIF_DEFAULT_FROM_PORT, CIF_LOAD_LABELS, DEFAULT_CIF_TERMS, DEFAULT_FOB_TERMS, canEnterCifRates } from '@/lib/constants';
+import { Anchor, BellRing, Calculator, CircleCheck, Clock, Loader2, Package, PencilLine, RefreshCw, Search, Ship, TriangleAlert, UserCog } from 'lucide-react';
 
 // Which FOB assumption set a shipment maps to (mirrors the server).
 const fobVariantKey = (loadingType, containerSize) =>
@@ -57,6 +59,63 @@ const fmtMoney = (n, cur) =>
     maximumFractionDigits: currencyDecimals(cur),
   })}`;
 
+// ---------- The shipment in progress (draft) ----------
+// A CIF quote waits on the rate desk between choosing the route and
+// confirming, so the step saves what has been chosen so far on the lead
+// (PUT /leads/:id/export-draft) a moment after every change, and opens with it
+// again when the executive comes back.
+const DRAFT_SAVE_MS = 700;
+
+// The draft as last edited in this browser, per lead. It covers the moment
+// between a change and its save reaching the server: a reload of the lead that
+// races the save still opens with the latest choices.
+const recentDrafts = new Map();
+const RECENT_MS = 15 * 1000;
+
+/**
+ * The work in progress an unlocked export lead opens with, or null when there
+ * is none (a locked lead shows its confirmed shipment instead).
+ */
+export function exportDraftOf(lead) {
+  if (!lead || lead.kitType !== 'export' || lead.locked) return null;
+  const recent = recentDrafts.get(String(lead._id));
+  if (recent && Date.now() - recent.at < RECENT_MS) return recent.draft;
+  return lead.exportDraft || null;
+}
+
+/** '' / null / junk -> null, else the number (a draft may hold half-typed fields). */
+const numOrNull = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** What the step's fields start from: the draft if there is one, else the confirmed shipment. */
+function seedOf(lead) {
+  const draft = exportDraftOf(lead);
+  const c = draft || lead.exportConfig;
+  return {
+    loadingType: c?.loadingType || 'full',
+    containerSize: c?.containerSize || 'ft20',
+    currency: c?.currency || 'USD',
+    priceBasis: c?.priceBasis || 'fob',
+    cifFromPort: c?.cifFromPort || CIF_DEFAULT_FROM_PORT,
+    cifPort: c?.cifPort || '',
+    selection: draft
+      ? Object.fromEntries(
+          (draft.lines || []).map((l) => [
+            String(l.rateItemId),
+            // A blank rate is "the standard FOB price" — filled in once the products load.
+            { qty: l.qty ?? '', unitWeightKg: l.unitWeightKg ?? '', netRate: l.netRate ?? '' },
+          ])
+        )
+      : Object.fromEntries(
+          (lead.rates || [])
+            .filter((r) => r.included !== false && r.rateItemId)
+            .map((r) => [
+              String(r.rateItemId),
+              { qty: r.qty || 1, unitWeightKg: r.unitWeightKg || parsePackWeightKg(r.packSize) || '', netRate: r.netRate },
+            ])
+        ),
+  };
+}
+
 /**
  * Step 3 for export leads: configure the shipment (load option, currency,
  * price basis, products with quantity & weight), preview the rates, edit the
@@ -68,17 +127,23 @@ const fmtMoney = (n, cur) =>
  * The executive never types that amount. They name the route (port of
  * loading → destination port) and the step looks up the CIF rate user's rate
  * for it: usable for 48 hours once entered, requested from here when there is
- * none. A CIF kit cannot be confirmed without a rate in force.
+ * none. A CIF kit cannot be confirmed without a rate in force. The CIF rate
+ * user, opening the same step, enters the rate for the route right here.
+ *
+ * Until it is confirmed the shipment is kept as a draft on the lead, so the
+ * choices are still there after leaving the page to wait for the rate.
  */
 export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange, onConfirm }) {
   const { user } = useAuth();
   const cfg = lead.exportConfig;
-  const [loadingType, setLoadingType] = useState(cfg?.loadingType || 'full');
-  const [containerSize, setContainerSize] = useState(cfg?.containerSize || 'ft20');
-  const [currency, setCurrency] = useState(cfg?.currency || 'USD');
-  const [priceBasis, setPriceBasis] = useState(cfg?.priceBasis || 'fob');
-  const [cifFromPort, setCifFromPort] = useState(cfg?.cifFromPort || CIF_DEFAULT_FROM_PORT);
-  const [cifPort, setCifPort] = useState(cfg?.cifPort || '');
+  const leadId = String(lead._id);
+  const [seed] = useState(() => seedOf(lead));
+  const [loadingType, setLoadingType] = useState(seed.loadingType);
+  const [containerSize, setContainerSize] = useState(seed.containerSize);
+  const [currency, setCurrency] = useState(seed.currency);
+  const [priceBasis, setPriceBasis] = useState(seed.priceBasis);
+  const [cifFromPort, setCifFromPort] = useState(seed.cifFromPort);
+  const [cifPort, setCifPort] = useState(seed.cifPort);
   // The route's rate as the server last reported it: { key, live, pending,
   // last, charge, deskUsers } — `key` says which route it was fetched for.
   const [cifInfo, setCifInfo] = useState(null);
@@ -90,31 +155,37 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
   const [fobInfo, setFobInfo] = useState(null); // assumptions behind the FOB prices
 
   // { [rateItemId]: { qty, unitWeightKg, netRate } }
-  const [selection, setSelection] = useState({});
+  const [selection, setSelection] = useState(seed.selection);
   const [search, setSearch] = useState('');
   const [preview, setPreview] = useState(null);
   const [computing, setComputing] = useState(false);
 
+  // Who enters CIF rates ({ deskUsers, canEnter }), and the rate entry form
+  // the CIF rate user opens from this step ({ source } | { route }).
+  const [desk, setDesk] = useState(null);
+  const [rateDialog, setRateDialog] = useState(null);
+  const canEnterRate = canEnterCifRates(user);
+
+  // Draft bookkeeping: every edit bumps dirtyTick; savedTick is the last one
+  // that reached (or is on its way to) the server.
+  const [dirtyTick, setDirtyTick] = useState(0);
+  const tickRef = useRef(0);
+  const savedTickRef = useRef(0);
+  const draftRef = useRef(null);
+  tickRef.current = dirtyTick;
+
   // Re-seed the editable state whenever the server copy changes (confirm,
-  // unlock, kit switch) so re-editing picks up from the confirmed shipment.
+  // unlock, kit switch) so re-editing picks up from the confirmed shipment —
+  // or from the draft, while one is being put together.
   useEffect(() => {
-    const c = lead.exportConfig;
-    setLoadingType(c?.loadingType || 'full');
-    setContainerSize(c?.containerSize || 'ft20');
-    setCurrency(c?.currency || 'USD');
-    setPriceBasis(c?.priceBasis || 'fob');
-    setCifFromPort(c?.cifFromPort || CIF_DEFAULT_FROM_PORT);
-    setCifPort(c?.cifPort || '');
-    setSelection(
-      Object.fromEntries(
-        (lead.rates || [])
-          .filter((r) => r.included !== false && r.rateItemId)
-          .map((r) => [
-            String(r.rateItemId),
-            { qty: r.qty || 1, unitWeightKg: r.unitWeightKg || parsePackWeightKg(r.packSize) || '', netRate: r.netRate },
-          ])
-      )
-    );
+    const s = seedOf(lead);
+    setLoadingType(s.loadingType);
+    setContainerSize(s.containerSize);
+    setCurrency(s.currency);
+    setPriceBasis(s.priceBasis);
+    setCifFromPort(s.cifFromPort);
+    setCifPort(s.cifPort);
+    setSelection(s.selection);
     setPreview(null);
   }, [lead._id, lead.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -144,7 +215,31 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
 
   useEffect(() => { fetchProducts(); }, [fetchProducts]);
 
-  const invalidate = () => setPreview(null);
+  const productById = useMemo(() => new Map(products.map((p) => [String(p._id), p])), [products]);
+
+  // A line restored from a draft with no rate of its own takes the standard
+  // FOB price of the load option, once the products are in.
+  useEffect(() => {
+    if (loadingProducts || !products.length) return;
+    setSelection((sel) => {
+      let next = sel;
+      Object.entries(sel).forEach(([id, l]) => {
+        if (l.netRate !== '' && l.netRate !== null && l.netRate !== undefined) return;
+        const p = productById.get(id);
+        if (!p) return;
+        if (next === sel) next = { ...sel };
+        next[id] = { ...l, netRate: p.netRate };
+      });
+      return next;
+    });
+  }, [products, loadingProducts]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Every edit to the step comes through here: the preview no longer matches,
+  // and the draft has something new to save.
+  const invalidate = () => {
+    setPreview(null);
+    setDirtyTick((t) => t + 1);
+  };
 
   // The load option IS the price basis, so switching it invalidates the
   // selected lines' prices as well as the preview.
@@ -245,9 +340,76 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
     pendingRate?.requests?.some((r) => String(r.by?._id || r.by) === String(user?._id) && String(r.lead || '') === String(lead._id))
   );
 
+  // Who enters CIF rates — said on the step before a route is even chosen.
+  useEffect(() => {
+    if (!isCif || locked) return undefined;
+    let on = true;
+    api.get('/cif-rates/desk').then((r) => on && setDesk(r.data.data)).catch(() => {});
+    return () => { on = false; };
+  }, [isCif, locked]);
+  // null = not known yet · [] = nobody is assigned.
+  const deskUsers = rateInfo?.deskUsers || desk?.deskUsers || null;
+  const nobodyAssigned = Array.isArray(deskUsers) && deskUsers.length === 0;
+  const isAdmin = user?.role === 'admin';
+
+  // ---------- Draft: keep the shipment in progress on the lead ----------
+  // Reassigned every render, so a save always sends the fields as they are now.
+  draftRef.current = () => ({
+    loadingType,
+    ...(loadingType === 'full' ? { containerSize } : {}),
+    currency,
+    priceBasis,
+    cifFromPort,
+    cifPort,
+    terms: terms || '',
+    lines: Object.entries(selection).map(([rateItemId, l]) => {
+      const standard = productById.get(rateItemId)?.netRate;
+      const rate = numOrNull(l.netRate);
+      return {
+        rateItemId,
+        qty: numOrNull(l.qty),
+        unitWeightKg: numOrNull(l.unitWeightKg),
+        // Only a rate typed over the standard price is kept; the standard one
+        // is looked up again when the draft is opened.
+        netRate: rate !== null && standard !== undefined && rate === Number(standard) ? null : rate,
+      };
+    }),
+  });
+
+  const flushDraft = useCallback(async () => {
+    const tick = tickRef.current;
+    if (tick === savedTickRef.current || !draftRef.current) return;
+    savedTickRef.current = tick;
+    try {
+      await api.put(`/leads/${leadId}/export-draft`, draftRef.current());
+    } catch {
+      // Not shown: the next change (or leaving the page) tries again.
+      if (savedTickRef.current === tick) savedTickRef.current = tick - 1;
+    }
+  }, [leadId]);
+
+  useEffect(() => {
+    if (locked || dirtyTick === savedTickRef.current) return undefined;
+    recentDrafts.set(leadId, { at: Date.now(), draft: draftRef.current() });
+    const t = setTimeout(flushDraft, DRAFT_SAVE_MS);
+    return () => clearTimeout(t);
+  }, [dirtyTick, locked, leadId, flushDraft]);
+
+  // Leaving the lead (or the tab) saves whatever is still waiting.
+  useEffect(() => {
+    const onHide = () => { if (document.hidden) flushDraft(); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      flushDraft();
+    };
+  }, [flushDraft]);
+
   const requestCifRate = async () => {
     setRequesting(true);
     try {
+      // The route must be on the lead before the executive walks away to wait.
+      await flushDraft();
       const { data } = await api.post('/cif-rates/requests', {
         fromPort: fromName, toPort: toName, loadOption: fobVariant, leadId: lead._id,
       });
@@ -293,6 +455,22 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
   });
 
   const previewCif = preview?.config?.priceBasis === 'cif';
+
+  // Confirming replaces the draft with the confirmed shipment (the server
+  // drops it); save it first so a failed confirm still has the latest choices.
+  const confirm = async () => {
+    await flushDraft();
+    recentDrafts.delete(leadId);
+    onConfirm(payload());
+  };
+
+  // The CIF rate user entering the rate for this lead's route, from here.
+  const currentRoute = { fromPort: fromName, toPort: toName, loadOption: fobVariant };
+  const enterRateButton = (source, label = 'Enter CIF rate', variant = 'default') => (
+    <Button type="button" size="sm" variant={variant} onClick={() => setRateDialog(source ? { source } : { route: currentRoute })}>
+      <PencilLine className="h-4 w-4" /> {label}
+    </Button>
+  );
 
   const compute = async () => {
     setComputing(true);
@@ -403,8 +581,33 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
               {!routeFilled ? (
                 <div className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground flex items-start gap-2">
                   <Anchor className="h-4 w-4 mt-0.5 shrink-0" />
-                  Choose the destination port to check the CIF rate for the route. The freight + insurance amount comes
-                  from the CIF rate desk — it is not typed here.
+                  {canEnterRate ? (
+                    <p>
+                      Choose the destination port. You enter the CIF rates — once the port is chosen, the{' '}
+                      <span className="font-medium text-foreground">Enter CIF rate</span> button appears here.
+                    </p>
+                  ) : (
+                    <p>
+                      Choose the destination port to check the CIF rate for the route. The freight + insurance amount is
+                      not typed by the sales executive —{' '}
+                      {deskUsers === null ? (
+                        'it comes from the CIF rate desk.'
+                      ) : deskUsers.length ? (
+                        <>
+                          it is entered by <span className="font-medium text-foreground">{deskUsers.join(', ')}</span>{' '}
+                          (CIF rate desk), on this step or on the CIF Rates screen.
+                        </>
+                      ) : isAdmin ? (
+                        <>
+                          and nobody is set up to enter CIF rates yet.{' '}
+                          <Link to="/users" className="font-medium text-primary underline underline-offset-2">Open Users</Link>,
+                          edit the person who will enter them and tick &ldquo;CIF Rate Desk&rdquo;.
+                        </>
+                      ) : (
+                        'and no CIF rate user is assigned yet. Ask an admin to tick “CIF Rate Desk” on a user.'
+                      )}
+                    </p>
+                  )}
                 </div>
               ) : !rateInfo ? (
                 <div className="rounded-lg border p-3 text-sm text-muted-foreground flex items-center gap-2">
@@ -429,9 +632,12 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                         {liveRate.note && <p className="text-xs text-muted-foreground mt-0.5">Note: {liveRate.note}</p>}
                       </div>
                     </div>
-                    <Badge variant="secondary" className="whitespace-nowrap">
-                      Valid until {formatDateTime(liveRate.validUntil)} · {timeLeft(liveRate.validUntil)}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge variant="secondary" className="whitespace-nowrap">
+                        Valid until {formatDateTime(liveRate.validUntil)} · {timeLeft(liveRate.validUntil)}
+                      </Badge>
+                      {canEnterRate && enterRateButton(liveRate, 'Change rate', 'outline')}
+                    </div>
                   </div>
                 </div>
               ) : pendingRate ? (
@@ -447,14 +653,27 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                           {pendingRate.requests?.length ? ` by ${[...new Set(pendingRate.requests.map((r) => r.by?.name).filter(Boolean))].join(', ')}` : ''}.
                         </p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {rateInfo.deskUsers?.length
-                            ? `${rateInfo.deskUsers.join(', ')} will enter it${iAsked ? ' — you will get a notification, and this page updates by itself.' : '.'}`
-                            : 'No CIF rate user is assigned yet — ask an admin to tick “CIF Rate Desk” on a user.'}
+                          {canEnterRate
+                            ? 'You enter CIF rates — use Enter CIF rate to answer this request.'
+                            : rateInfo.deskUsers?.length
+                              ? `${rateInfo.deskUsers.join(', ')} will enter it${iAsked ? ' — you will get a notification, and this page updates by itself.' : '.'}`
+                              : 'No CIF rate user is assigned yet — an admin has to tick “CIF Rate Desk” on a user.'}
                         </p>
+                        {!canEnterRate && (
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            You can leave this page — the route and the products stay saved on this lead.
+                          </p>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {!iAsked && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEnterRate && enterRateButton(pendingRate)}
+                      {!canEnterRate && nobodyAssigned && isAdmin && (
+                        <Button asChild type="button" size="sm" variant="outline">
+                          <Link to="/users"><UserCog className="h-4 w-4" /> Assign CIF rate user</Link>
+                        </Button>
+                      )}
+                      {!canEnterRate && !iAsked && (
                         <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
                           {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
                           Notify me too
@@ -480,14 +699,33 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                             ? `The last rate, ${fmtMoney(rateInfo.last.amount, rateInfo.last.currency)}, ${rateInfo.last.supersededAt ? 'was replaced' : 'expired'} on ${formatDateTime(rateInfo.last.supersededAt || rateInfo.last.validUntil)}.`
                             : 'No rate has been entered for this route yet.'}{' '}
                           Rates are valid for {rateInfo.validHours || 48} hours once entered.
-                          {!rateInfo.deskUsers?.length && ' No CIF rate user is assigned yet — an admin has to tick “CIF Rate Desk” on a user.'}
+                          {canEnterRate
+                            ? ' You enter CIF rates — use Enter CIF rate.'
+                            : nobodyAssigned
+                              ? ' No CIF rate user is assigned yet — an admin has to tick “CIF Rate Desk” on a user.'
+                              : deskUsers?.length
+                                ? ` ${deskUsers.join(', ')} ${deskUsers.length === 1 ? 'enters' : 'enter'} them.`
+                                : ''}
                         </p>
                       </div>
                     </div>
-                    <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
-                      {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
-                      Request CIF rate
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEnterRate ? (
+                        enterRateButton(null)
+                      ) : (
+                        <>
+                          {nobodyAssigned && isAdmin && (
+                            <Button asChild type="button" size="sm" variant="outline">
+                              <Link to="/users"><UserCog className="h-4 w-4" /> Assign CIF rate user</Link>
+                            </Button>
+                          )}
+                          <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
+                            {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
+                            Request CIF rate
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -671,7 +909,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             rows={5}
             value={terms}
             disabled={locked}
-            onChange={(e) => onTermsChange(e.target.value)}
+            onChange={(e) => { onTermsChange(e.target.value); setDirtyTick((t) => t + 1); }}
           />
         </div>
 
@@ -682,7 +920,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
             {computing ? 'Calculating…' : 'Preview rates'}
           </Button>
           {!locked && (
-            <Button onClick={() => onConfirm(payload())} disabled={!ready || busy}>
+            <Button onClick={confirm} disabled={!ready || busy}>
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ship className="h-4 w-4" />}
               {busy ? 'Generating…' : 'Confirm shipment & generate kit'}
             </Button>
@@ -695,10 +933,31 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                   ? 'Pick at least one product to continue.'
                   : !routeFilled
                     ? 'Choose the CIF destination port.'
-                    : 'A CIF kit needs a valid rate from the CIF rate desk for this route.'}
+                    : canEnterRate
+                      ? 'Enter the CIF rate for this route to continue.'
+                      : 'A CIF kit needs a valid rate from the CIF rate desk for this route.'}
             </span>
           )}
         </div>
+        {!locked && (
+          <p className="text-xs text-muted-foreground">
+            This step is saved as you go — you can leave the lead and come back to the same shipment.
+          </p>
+        )}
+
+        {canEnterRate && (
+          <RateDialog
+            open={Boolean(rateDialog)}
+            source={rateDialog?.source || null}
+            route={rateDialog?.route || null}
+            validHours={rateInfo?.validHours || desk?.validHours || 48}
+            onClose={() => setRateDialog(null)}
+            onSaved={() => {
+              checkCifRate();
+              ports.refresh(); // a port typed for the first time is a choice from now on
+            }}
+          />
+        )}
 
         {preview && (
           <div className="space-y-3">

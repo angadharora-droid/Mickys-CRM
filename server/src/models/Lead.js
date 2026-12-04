@@ -118,6 +118,40 @@ const exportConfigSchema = new mongoose.Schema(
   { _id: false }
 );
 
+/**
+ * An export shipment still being put together: what the export step shows
+ * before it is confirmed. A CIF quote waits on the rate desk between choosing
+ * the route and confirming, so the choices made so far (price basis, ports,
+ * load option, products, quantities, clauses) are kept here and the step opens
+ * with them again. Nothing is priced from it — confirming builds exportConfig
+ * and the rate lines afresh and drops the draft.
+ */
+const exportDraftSchema = new mongoose.Schema(
+  {
+    loadingType: { type: String, enum: ['full', 'part'], default: 'full' },
+    containerSize: { type: String, enum: ['', 'ft20', 'ft40'], default: 'ft20' },
+    currency: { type: String, enum: EXPORT_CURRENCIES, default: 'USD' },
+    priceBasis: { type: String, enum: ['fob', 'cif'], default: 'fob' },
+    cifFromPort: { type: String, trim: true, default: '' },
+    cifPort: { type: String, trim: true, default: '' },
+    terms: { type: String, default: '' },
+    lines: [
+      {
+        _id: false,
+        rateItemId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        qty: { type: Number, default: null },
+        unitWeightKg: { type: Number, default: null },
+        // Only a rate the executive typed over the standard FOB price; null
+        // means "the standard price", so a draft never freezes an old price.
+        netRate: { type: Number, default: null },
+      },
+    ],
+    savedAt: { type: Date, default: Date.now },
+    savedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+  },
+  { _id: false }
+);
+
 const statusHistorySchema = new mongoose.Schema(
   {
     from: String,
@@ -364,6 +398,7 @@ const leadSchema = new mongoose.Schema(
     rates: { type: [rateLineSchema], default: [] },
     // Export kits only: the shipment configuration behind the rate card.
     exportConfig: { type: exportConfigSchema, default: undefined },
+    exportDraft: { type: exportDraftSchema, default: undefined },
     customTerms: {
       paymentTerms: { type: String, default: '' },
       creditPeriod: { type: String, default: '' },
