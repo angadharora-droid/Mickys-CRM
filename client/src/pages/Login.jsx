@@ -22,7 +22,7 @@ const schema = z.object({
       (value) => z.string().email().safeParse(value).success || phonePattern.test(value),
       'Enter a valid email or phone number'
     ),
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'PIN or password is required'),
 });
 
 export default function Login() {
@@ -107,13 +107,13 @@ export default function Login() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="password">Password</Label>
+              <Label htmlFor="password">PIN or password</Label>
               <div className="relative">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   id="password"
                   type={showPassword ? 'text' : 'password'}
-                  placeholder="••••••••"
+                  placeholder="6-digit PIN or password"
                   autoComplete="current-password"
                   className="h-12 pl-10 pr-11"
                   {...register('password')}

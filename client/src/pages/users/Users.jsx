@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { ROLE_LABELS, ROLE_OPTIONS, MODULE_OPTIONS } from '@/lib/constants';
+import { CREDENTIAL_HINT, PIN_PATTERN, WEAK_PIN_MESSAGE, isWeakPin } from '@/lib/pin';
 import { Checkbox } from '@/components/ui/checkbox';
 import { formatDateTime, getInitials } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
@@ -45,14 +46,20 @@ const schema = z
     if (d.role !== 'admin' && d.modules.length === 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules'], message: 'Assign at least one module' });
     }
-    // Mirrors the server rule: 8+ characters for everyone, except admin
-    // accounts may instead use a 4 or 6 digit numeric PIN.
+    // Mirrors the server rule: a 6-digit PIN or 8+ characters for everyone;
+    // admin accounts may also use a 4-digit PIN.
     if (!d.password || d.password.length >= 8) return;
-    if (d.role === 'admin' && /^(\d{4}|\d{6})$/.test(d.password)) return;
+    if (PIN_PATTERN.test(d.password)) {
+      if (isWeakPin(d.password)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: WEAK_PIN_MESSAGE });
+      }
+      return;
+    }
+    if (d.role === 'admin' && /^\d{4}$/.test(d.password)) return;
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['password'],
-      message: d.role === 'admin' ? 'At least 8 characters, or a 4/6-digit PIN' : 'At least 8 characters',
+      message: d.role === 'admin' ? 'A 6-digit PIN, a 4-digit PIN, or at least 8 characters' : 'A 6-digit PIN, or at least 8 characters',
     });
   });
 
@@ -131,7 +138,7 @@ export default function Users() {
 
   const onSubmit = async (values) => {
     if (!editing && !values.password) {
-      setError('password', { message: 'Password is required' });
+      setError('password', { message: 'PIN or password is required' });
       return;
     }
     // An admin with nothing ticked still stores a valid list (the server wants
@@ -362,14 +369,12 @@ export default function Users() {
                 <Input {...register('phone')} />
               </div>
               <div className="space-y-2">
-                <Label>{editing ? 'New password (optional)' : 'Password *'}</Label>
+                <Label>{editing ? 'New PIN or password (optional)' : 'PIN or password *'}</Label>
                 <Input type="password" autoComplete="new-password" {...register('password')} />
                 {errors.password && <p className="text-sm text-destructive">{errors.password.message}</p>}
-                {formRole === 'admin' && (
-                  <p className="text-xs text-muted-foreground">
-                    Admin accounts may use a 4 or 6 digit PIN instead of a text password.
-                  </p>
-                )}
+                <p className="text-xs text-muted-foreground">
+                  {CREDENTIAL_HINT}.{formRole === 'admin' && ' Admin accounts may also use a 4-digit PIN.'}
+                </p>
               </div>
               {/* Module assignments — the user sees only the sections ticked
                   here. Admin accounts always see everything. */}

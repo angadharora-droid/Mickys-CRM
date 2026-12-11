@@ -7,7 +7,7 @@ const User = require('../models/User');
 const tokenService = require('../services/token.service');
 const { logActivity } = require('../services/activity.service');
 const { verifySsoToken } = require('../lib/ssoClient');
-const { passwordAllowedFor, PASSWORD_RULE_MESSAGE } = require('../validators');
+const { passwordErrorFor } = require('../validators');
 
 // A throwaway hash to compare against when the email doesn't exist, so a
 // non-existent account costs the same time as a wrong password. Without this,
@@ -81,7 +81,7 @@ const login = asyncHandler(async (req, res) => {
       user._lastIp = req.ip;
       await registerFailedAttempt(user);
     }
-    throw ApiError.unauthorized('Invalid email/phone or password');
+    throw ApiError.unauthorized('Invalid email/phone or PIN/password');
   }
   if (!user.isActive) throw ApiError.forbidden('Your account has been deactivated');
 
@@ -164,11 +164,10 @@ const changePassword = asyncHandler(async (req, res) => {
   const { currentPassword, newPassword } = req.body;
   const user = await User.findById(req.user._id).select('+password');
   if (!(await user.comparePassword(currentPassword))) {
-    throw ApiError.badRequest('Current password is incorrect');
+    throw ApiError.badRequest('Current PIN/password is incorrect');
   }
-  if (!passwordAllowedFor(user.role, newPassword)) {
-    throw ApiError.badRequest(PASSWORD_RULE_MESSAGE);
-  }
+  const ruleError = passwordErrorFor(user.role, newPassword);
+  if (ruleError) throw ApiError.badRequest(ruleError);
   user.password = newPassword;
   user.sessions = []; // force re-login on all devices
   await user.save();

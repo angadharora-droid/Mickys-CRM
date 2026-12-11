@@ -47,8 +47,8 @@ const userSchema = new mongoose.Schema(
     modules: { type: [String], enum: MODULES, default: ['leads'] },
     employeeCode: { type: String, trim: true, uppercase: true },
     phone: { type: String, trim: true },
-    // Floor of 4 covers admin PINs; the role-aware rule (8+ chars for everyone,
-    // 4/6-digit PIN allowed for admins) is enforced in validators/controllers.
+    // Floor of 4 covers admin 4-digit PINs; the full rule (a 6-digit PIN or 8+
+    // chars for everyone, 4-digit PIN also for admins) is in validators/index.js.
     password: { type: String, required: true, minlength: 4, select: false },
     isActive: { type: Boolean, default: true },
     // Active login sessions (supports multiple devices, rotation + session timing).

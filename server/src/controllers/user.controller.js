@@ -4,7 +4,7 @@ const User = require('../models/User');
 const { getPagination, buildMeta } = require('../utils/pagination');
 const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
-const { passwordAllowedFor, PASSWORD_RULE_MESSAGE } = require('../validators');
+const { passwordErrorFor } = require('../validators');
 
 // GET /api/users?role=&search=&isActive=&page=&limit=
 const listUsers = asyncHandler(async (req, res) => {
@@ -59,17 +59,21 @@ const createUser = asyncHandler(async (req, res) => {
 
 // PUT /api/users/:id
 const updateUser = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id).select('+password');
+  const user = await User.findById(req.params.id).select('+password +failedLoginAttempts +lockUntil');
   if (!user) throw ApiError.notFound('User not found');
 
   const { password, ...rest } = req.body;
   // Validate against the role the user will have after this update, since a
   // role change and a password reset can arrive in the same request.
-  if (password && !passwordAllowedFor(rest.role || user.role, password)) {
-    throw ApiError.badRequest(PASSWORD_RULE_MESSAGE);
-  }
+  const ruleError = password ? passwordErrorFor(rest.role || user.role, password) : '';
+  if (ruleError) throw ApiError.badRequest(ruleError);
   Object.assign(user, rest);
-  if (password) user.password = password;
+  if (password) {
+    user.password = password;
+    // A reset by an admin also lifts any wrong-try lock on the account.
+    user.failedLoginAttempts = 0;
+    user.lockUntil = undefined;
+  }
   await user.save();
 
   await logActivity({

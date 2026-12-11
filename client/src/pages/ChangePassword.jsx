@@ -10,25 +10,29 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
+import { CREDENTIAL_HINT, WEAK_PIN_MESSAGE, isWeakPin } from '@/lib/pin';
 
-// Admins may switch to a short numeric PIN for quick sign-in; every other
-// role always uses a text password. Mirrors the server-side rule.
+// Anyone may switch to a 6-digit PIN for quick sign-in; admins may also use a
+// 4-digit PIN. Mirrors the server-side rule.
 const MODES = [
   { value: 'text', label: 'Text password' },
-  { value: 'pin4', label: '4-digit PIN' },
+  { value: 'pin4', label: '4-digit PIN', adminOnly: true },
   { value: 'pin6', label: '6-digit PIN' },
 ];
 
 const NEW_PASSWORD_RULES = {
   text: z.string().min(8, 'At least 8 characters'),
   pin4: z.string().regex(/^\d{4}$/, 'Enter exactly 4 digits'),
-  pin6: z.string().regex(/^\d{6}$/, 'Enter exactly 6 digits'),
+  pin6: z
+    .string()
+    .regex(/^\d{6}$/, 'Enter exactly 6 digits')
+    .refine((pin) => !isWeakPin(pin), WEAK_PIN_MESSAGE),
 };
 
 const makeSchema = (mode) =>
   z
     .object({
-      currentPassword: z.string().min(1, 'Current password is required'),
+      currentPassword: z.string().min(1, 'Current PIN or password is required'),
       newPassword: NEW_PASSWORD_RULES[mode],
       confirmPassword: z.string(),
     })
@@ -43,7 +47,8 @@ export default function ChangePassword() {
   const [mode, setMode] = useState('text');
   const [submitting, setSubmitting] = useState(false);
 
-  const activeMode = isAdmin ? mode : 'text';
+  const modes = MODES.filter((m) => isAdmin || !m.adminOnly);
+  const activeMode = modes.some((m) => m.value === mode) ? mode : 'text';
   const schema = useMemo(() => makeSchema(activeMode), [activeMode]);
   const isPin = activeMode !== 'text';
   const pinLength = activeMode === 'pin4' ? 4 : 6;
@@ -80,37 +85,35 @@ export default function ChangePassword() {
 
   return (
     <div className="max-w-lg">
-      <PageHeader title="Change Password" description="Update your account password" />
+      <PageHeader title="Change Password" description="Update your account PIN or password" />
       <Card>
         <CardContent className="pt-6">
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div className="space-y-2">
-              <Label>Current password</Label>
+              <Label>Current PIN or password</Label>
               <Input type="password" autoComplete="current-password" {...register('currentPassword')} />
               {errors.currentPassword && <p className="text-sm text-destructive">{errors.currentPassword.message}</p>}
             </div>
 
-            {isAdmin && (
-              <div className="space-y-2">
-                <Label>New password type</Label>
-                <div className="grid grid-cols-3 gap-2">
-                  {MODES.map((m) => (
-                    <Button
-                      key={m.value}
-                      type="button"
-                      size="sm"
-                      variant={mode === m.value ? 'default' : 'outline'}
-                      onClick={() => switchMode(m.value)}
-                    >
-                      {m.label}
-                    </Button>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  PIN sign-in is available for admin accounts only.
-                </p>
+            <div className="space-y-2">
+              <Label>New PIN or password</Label>
+              <div className={`grid gap-2 ${modes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                {modes.map((m) => (
+                  <Button
+                    key={m.value}
+                    type="button"
+                    size="sm"
+                    variant={activeMode === m.value ? 'default' : 'outline'}
+                    onClick={() => switchMode(m.value)}
+                  >
+                    {m.label}
+                  </Button>
+                ))}
               </div>
-            )}
+              <p className="text-xs text-muted-foreground">
+                {CREDENTIAL_HINT}.{isAdmin && ' Admin accounts may also use a 4-digit PIN.'}
+              </p>
+            </div>
 
             <div className="space-y-2">
               <Label>{isPin ? `New ${pinLength}-digit PIN` : 'New password'}</Label>

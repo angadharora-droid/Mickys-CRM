@@ -35,21 +35,32 @@ const loginSchema = z.object({
       (value) => z.string().email().safeParse(value).success || phonePattern.test(value),
       'Enter a valid email or phone number'
     ),
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'PIN or password is required'),
 });
 
-// Admins may use a short numeric PIN (4 or 6 digits) as their password for
-// quick sign-in; every other role must use a text password of 8+ characters.
-const ADMIN_PIN_PATTERN = /^(\d{4}|\d{6})$/;
+// Everyone may use a 6-digit PIN instead of a text password for quick sign-in;
+// admins may also keep a 4-digit PIN. Anything else must be 8+ characters. A
+// PIN is stored and checked exactly like a password.
+const PIN_PATTERN = /^\d{6}$/;
+const ADMIN_SHORT_PIN_PATTERN = /^\d{4}$/;
 const PASSWORD_RULE_MESSAGE =
-  'Password must be at least 8 characters, or a 4/6-digit PIN for admin accounts';
-const passwordAllowedFor = (role, password) =>
-  password.length >= 8 || (role === 'admin' && ADMIN_PIN_PATTERN.test(password));
+  'Use a 6-digit PIN, or a password of at least 8 characters (admins may also use a 4-digit PIN)';
+const WEAK_PIN_MESSAGE =
+  'That PIN is too easy to guess — avoid the same digit repeated or a run like 123456';
+// Same digit repeated (111111) or a straight run up or down (123456, 654321).
+const isWeakPin = (pin) =>
+  /^(\d)\1+$/.test(pin) || '0123456789'.includes(pin) || '9876543210'.includes(pin);
+// Returns an error message, or '' when the new PIN/password is acceptable.
+const passwordErrorFor = (role, password) => {
+  if (PIN_PATTERN.test(password)) return isWeakPin(password) ? WEAK_PIN_MESSAGE : '';
+  if (password.length >= 8 || (role === 'admin' && ADMIN_SHORT_PIN_PATTERN.test(password))) return '';
+  return PASSWORD_RULE_MESSAGE;
+};
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   // Only a basic floor here — the role-aware rule needs the logged-in user's
-  // role, which the controller checks via passwordAllowedFor().
+  // role, which the controller checks via passwordErrorFor().
   newPassword: z.string().min(4, PASSWORD_RULE_MESSAGE),
 });
 
@@ -69,8 +80,9 @@ const createUserBase = z.object({
 });
 
 const createUserSchema = createUserBase.superRefine((data, ctx) => {
-  if (!passwordAllowedFor(data.role, data.password)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message: PASSWORD_RULE_MESSAGE });
+  const message = passwordErrorFor(data.role, data.password);
+  if (message) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['password'], message });
   }
 });
 
@@ -811,7 +823,7 @@ module.exports = {
   tallyLinksSchema,
   objectId,
   BUSINESS_TYPES,
-  passwordAllowedFor,
+  passwordErrorFor,
   PASSWORD_RULE_MESSAGE,
   loginSchema,
   changePasswordSchema,
