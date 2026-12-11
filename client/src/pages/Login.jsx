@@ -6,21 +6,25 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { apiError } from '@/lib/api';
+import { LOGIN_ID_PATTERN } from '@/lib/loginId';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Eye, EyeOff, Loader2, ShieldCheck, UserRound, Lock } from 'lucide-react';
 
-// Mirrors the server rule: email for everyone, phone number for admins.
+// Mirrors the server rule: email or login ID for everyone, phone number for admins.
 const phonePattern = /^\+?[\d\s()-]{7,20}$/;
 const schema = z.object({
   identifier: z
     .string()
     .trim()
-    .min(1, 'Email or phone number is required')
+    .min(1, 'Email, phone number or login ID is required')
     .refine(
-      (value) => z.string().email().safeParse(value).success || phonePattern.test(value),
-      'Enter a valid email or phone number'
+      (value) =>
+        z.string().email().safeParse(value).success ||
+        phonePattern.test(value) ||
+        LOGIN_ID_PATTERN.test(value.toLowerCase()),
+      'Enter a valid email, phone number or login ID'
     ),
   password: z.string().min(1, 'PIN or password is required'),
 });
@@ -86,14 +90,17 @@ export default function Login() {
 
           <form onSubmit={handleSubmit(onSubmit)} className="mt-7 space-y-5">
             <div className="space-y-2">
-              <Label htmlFor="identifier">Email or phone number</Label>
+              <Label htmlFor="identifier">Email, phone number or login ID</Label>
               <div className="relative">
                 <UserRound className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   id="identifier"
                   type="text"
-                  placeholder="you@mickys.com or 98765 43210"
+                  placeholder="you@mickys.com, 98765 43210 or rakesh.k"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   className="h-12 pl-10"
                   {...register('identifier')}
                 />

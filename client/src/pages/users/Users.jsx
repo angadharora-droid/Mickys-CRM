@@ -7,6 +7,7 @@ import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { ROLE_LABELS, ROLE_OPTIONS, MODULE_OPTIONS } from '@/lib/constants';
 import { CREDENTIAL_HINT, PIN_PATTERN, WEAK_PIN_MESSAGE, isWeakPin } from '@/lib/pin';
+import { LOGIN_ID_MESSAGE, LOGIN_ID_PATTERN } from '@/lib/loginId';
 import { Checkbox } from '@/components/ui/checkbox';
 import { formatDateTime, getInitials } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
@@ -36,6 +37,12 @@ const schema = z
     role: z.enum(['admin', 'sales_exec', 'pr_manager']),
     employeeCode: z.string().optional(),
     phone: z.string().optional(),
+    // Optional; blank on edit clears it. Sent trimmed and lowercase.
+    loginId: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .refine((value) => value === '' || LOGIN_ID_PATTERN.test(value), LOGIN_ID_MESSAGE),
     // Required on create, optional on edit — enforced in onSubmit since the
     // same form serves both modes.
     password: z.string().optional().or(z.literal('')),
@@ -63,7 +70,7 @@ const schema = z
     });
   });
 
-const EMPTY = { name: '', email: '', role: 'sales_exec', employeeCode: '', phone: '', password: '', modules: ['leads'] };
+const EMPTY = { name: '', email: '', loginId: '', role: 'sales_exec', employeeCode: '', phone: '', password: '', modules: ['leads'] };
 
 /** Short module names for the table (full labels live in MODULE_OPTIONS). */
 const MODULE_SHORT = { leads: 'Leads', sales_orders: 'Sales Orders', invoicing: 'Invoicing', dispatch: 'Dispatch', cif_rates: 'CIF rate desk' };
@@ -129,7 +136,7 @@ export default function Users() {
   const openEdit = (u) => {
     setEditing(u);
     reset({
-      name: u.name, email: u.email, role: u.role,
+      name: u.name, email: u.email, loginId: u.loginId || '', role: u.role,
       employeeCode: u.employeeCode || '', phone: u.phone || '', password: '',
       modules: u.modules?.length ? u.modules : ['leads'],
     });
@@ -265,6 +272,11 @@ export default function Users() {
                         <div>
                           <p className="font-medium">{u.name} {u._id === me._id && <span className="text-xs text-muted-foreground">(you)</span>}</p>
                           <p className="text-xs text-muted-foreground">{u.email}</p>
+                          {u.loginId && (
+                            <p className="text-xs text-muted-foreground">
+                              Login ID: <span className="font-mono">{u.loginId}</span>
+                            </p>
+                          )}
                         </div>
                       </div>
                     </TableCell>
@@ -344,6 +356,20 @@ export default function Users() {
                 <Label>Email *</Label>
                 <Input type="email" {...register('email')} />
                 {errors.email && <p className="text-sm text-destructive">{errors.email.message}</p>}
+              </div>
+              <div className="space-y-2">
+                <Label>Login ID</Label>
+                <Input
+                  placeholder="e.g. rakesh.k"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  {...register('loginId')}
+                />
+                {errors.loginId && <p className="text-sm text-destructive">{errors.loginId.message}</p>}
+                <p className="text-xs text-muted-foreground">
+                  Optional. They can sign in with this instead of their email{editing ? '; leave blank to remove it' : ''}.
+                </p>
               </div>
               <div className="space-y-2">
                 <Label>Role *</Label>

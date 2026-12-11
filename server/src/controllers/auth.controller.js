@@ -59,8 +59,11 @@ const login = asyncHandler(async (req, res) => {
   let user;
   if (identifier.includes('@')) {
     user = await User.findOne({ email: identifier }).select(SECRET_FIELDS);
+  } else if (/[a-z]/i.test(identifier)) {
+    // A login ID set by an admin (any role); stored lowercase, so any case works.
+    user = await User.findOne({ loginId: identifier.toLowerCase() }).select(SECRET_FIELDS);
   } else {
-    // Phone sign-in is an admin-only convenience; other roles must use email.
+    // Phone sign-in is an admin-only convenience; other roles use email or a login ID.
     const admins = await User.find({ role: 'admin' }).select(SECRET_FIELDS);
     user = admins.find((a) => phoneMatches(a.phone, identifier));
   }

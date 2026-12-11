@@ -4,7 +4,16 @@ const User = require('../models/User');
 const { getPagination, buildMeta } = require('../utils/pagination');
 const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
-const { passwordErrorFor } = require('../validators');
+const { passwordErrorFor, LOGIN_ID_TAKEN } = require('../validators');
+
+// When two admins give out the same login ID at the same moment, the unique
+// index refuses the second save; report it like the check made before saving.
+const rethrowLoginIdTaken = (err) => {
+  if (err?.code === 11000 && (err.keyPattern?.loginId !== undefined || /loginId/.test(String(err.message)))) {
+    throw ApiError.conflict(LOGIN_ID_TAKEN);
+  }
+  throw err;
+};
 
 // GET /api/users?role=&search=&isActive=&page=&limit=
 const listUsers = asyncHandler(async (req, res) => {
@@ -48,8 +57,11 @@ const getUser = asyncHandler(async (req, res) => {
 const createUser = asyncHandler(async (req, res) => {
   const exists = await User.findOne({ email: req.body.email });
   if (exists) throw ApiError.conflict('A user with this email already exists');
+  // A blank login ID is left off the account rather than stored as ''.
+  const { loginId, ...fields } = req.body;
+  if (loginId && (await User.exists({ loginId }))) throw ApiError.conflict(LOGIN_ID_TAKEN);
 
-  const user = await User.create(req.body);
+  const user = await User.create(loginId ? { ...fields, loginId } : fields).catch(rethrowLoginIdTaken);
   await logActivity({
     userId: req.user._id, action: 'USER_CREATED', entity: 'User', entityId: user._id,
     details: `Created ${user.role.replace('_', ' ')} "${user.name}"`, ip: req.ip,
@@ -62,19 +74,24 @@ const updateUser = asyncHandler(async (req, res) => {
   const user = await User.findById(req.params.id).select('+password +failedLoginAttempts +lockUntil');
   if (!user) throw ApiError.notFound('User not found');
 
-  const { password, ...rest } = req.body;
+  const { password, loginId, ...rest } = req.body;
   // Validate against the role the user will have after this update, since a
   // role change and a password reset can arrive in the same request.
   const ruleError = password ? passwordErrorFor(rest.role || user.role, password) : '';
   if (ruleError) throw ApiError.badRequest(ruleError);
+  if (loginId && (await User.exists({ loginId, _id: { $ne: user._id } }))) {
+    throw ApiError.conflict(LOGIN_ID_TAKEN);
+  }
   Object.assign(user, rest);
+  // Login ID: set, change, or clear (an empty value removes it from the account).
+  if (loginId !== undefined) user.loginId = loginId || undefined;
   if (password) {
     user.password = password;
     // A reset by an admin also lifts any wrong-try lock on the account.
     user.failedLoginAttempts = 0;
     user.lockUntil = undefined;
   }
-  await user.save();
+  await user.save().catch(rethrowLoginIdTaken);
 
   await logActivity({
     userId: req.user._id, action: 'USER_UPDATED', entity: 'User', entityId: user._id,

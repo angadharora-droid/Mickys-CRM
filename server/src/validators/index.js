@@ -24,16 +24,27 @@ const ACTION_POINTS = [
 ];
 
 // ---------- Auth ----------
-// Everyone signs in with their email; admins may also use their phone number.
+// Everyone signs in with their email or a login ID set by an admin; admins may
+// also use their phone number.
 const phonePattern = /^\+?[\d\s()-]{7,20}$/;
+// A login ID is an optional short sign-in name an admin sets per user (e.g.
+// "rakesh.k"). Stored trimmed and lowercase. It starts with a letter and never
+// contains '@', so the sign-in box can tell it from an email or a phone number.
+const LOGIN_ID_PATTERN = /^[a-z][a-z0-9._-]{2,29}$/;
+const LOGIN_ID_MESSAGE =
+  'Login ID: 3 to 30 letters, numbers, dots, dashes or underscores, starting with a letter (for example rakesh.k).';
+const LOGIN_ID_TAKEN = 'That login ID is already taken.';
 const loginSchema = z.object({
   identifier: z
     .string()
     .trim()
-    .min(1, 'Email or phone number is required')
+    .min(1, 'Email, phone number or login ID is required')
     .refine(
-      (value) => z.string().email().safeParse(value).success || phonePattern.test(value),
-      'Enter a valid email or phone number'
+      (value) =>
+        z.string().email().safeParse(value).success ||
+        phonePattern.test(value) ||
+        LOGIN_ID_PATTERN.test(value.toLowerCase()),
+      'Enter a valid email, phone number or login ID'
     ),
   password: z.string().min(1, 'PIN or password is required'),
 });
@@ -76,6 +87,13 @@ const createUserBase = z.object({
     .optional(),
   employeeCode: z.string().min(1).max(20).optional().or(z.literal('')),
   phone: z.string().max(20).optional().or(z.literal('')),
+  // Optional; '' on an update clears it. "Rakesh.K" is saved as "rakesh.k".
+  loginId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .refine((value) => value === '' || LOGIN_ID_PATTERN.test(value), LOGIN_ID_MESSAGE)
+    .optional(),
   password: z.string().min(4, PASSWORD_RULE_MESSAGE),
 });
 
@@ -825,6 +843,7 @@ module.exports = {
   BUSINESS_TYPES,
   passwordErrorFor,
   PASSWORD_RULE_MESSAGE,
+  LOGIN_ID_TAKEN,
   loginSchema,
   changePasswordSchema,
   createUserSchema,

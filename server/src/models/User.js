@@ -47,6 +47,9 @@ const userSchema = new mongoose.Schema(
     modules: { type: [String], enum: MODULES, default: ['leads'] },
     employeeCode: { type: String, trim: true, uppercase: true },
     phone: { type: String, trim: true },
+    // Optional sign-in name an admin sets (e.g. "rakesh.k"), usable instead of
+    // the email by any role. Left unset when there is none, never '' or null.
+    loginId: { type: String, trim: true, lowercase: true },
     // Floor of 4 covers admin 4-digit PINs; the full rule (a 6-digit PIN or 8+
     // chars for everyone, 4-digit PIN also for admins) is in validators/index.js.
     password: { type: String, required: true, minlength: 4, select: false },
@@ -60,6 +63,9 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// Unique only among accounts that have a login ID.
+userSchema.index({ loginId: 1 }, { unique: true, partialFilterExpression: { loginId: { $gt: '' } } });
 
 // True while the account is temporarily locked after too many failed logins.
 userSchema.virtual('isLocked').get(function () {
