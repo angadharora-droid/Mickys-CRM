@@ -18,6 +18,7 @@ import { Label } from '@/components/ui/label';
 import PageHeader from '@/components/shared/PageHeader';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -855,7 +856,7 @@ function OrderDialog({ open, onClose, order, onSaved }) {
             )}
             <div className="flex items-center justify-between border-t pt-2">
               <p className="text-sm font-medium">Total{totals.gstTotal > 0 ? ' (incl. GST)' : ''}</p>
-              <p className="text-lg font-bold tabular-nums">{formatCurrency(total)}</p>
+              <p className="text-lg font-semibold tabular-nums">{formatCurrency(total)}</p>
             </div>
           </div>
         </div>
@@ -1461,6 +1462,7 @@ export default function SalesOrders() {
   const [orders, setOrders] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState(ALL);
@@ -1497,8 +1499,12 @@ export default function SalesOrders() {
       const { data } = await api.get('/sales-orders', { params });
       setOrders(data.data);
       setMeta(data.meta);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -1652,49 +1658,57 @@ export default function SalesOrders() {
 
   return (
     <div>
-      <PageHeader title="Sales Orders" description="Create and track sales orders against live Tally stock">
+      <PageHeader title="Sales Orders" />
+
+      {/* The first row: finding an order, and booking a new one. */}
+      <div className="workspace-toolbar mb-4">
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search order no. or customer"
+            placeholder="Search order no. or customer…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
+        </div>
+        <Select value={status} onValueChange={(v) => { setStatus(v); setPage(1); }}>
+          <SelectTrigger className="w-full sm:w-48" aria-label="Status"><SelectValue placeholder="Status" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All statuses</SelectItem>
+            <SelectItem value={ACTIVE}>In progress</SelectItem>
+            {ORDER_STATUSES.map((s) => (
+              <SelectItem key={s} value={s}>{ORDER_STATUS_LABELS[s]}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Button onClick={() => setDialog({ open: true, order: null })}>
           <Plus className="h-4 w-4" /> New order
         </Button>
-      </PageHeader>
+      </div>
 
-      <Card className="p-4 mb-4">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="relative col-span-2">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search order no. or customer…"
-              className="pl-9"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            />
-          </div>
-          <Select value={status} onValueChange={(v) => { setStatus(v); setPage(1); }}>
-            <SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All statuses</SelectItem>
-              <SelectItem value={ACTIVE}>In progress</SelectItem>
-              {ORDER_STATUSES.map((s) => (
-                <SelectItem key={s} value={s}>{ORDER_STATUS_LABELS[s]}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </Card>
-
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton rows={8} />
+        ) : error ? (
+          <LoadError bare what="the sales orders" error={error} onRetry={() => fetchOrders()} />
         ) : orders.length === 0 ? (
           <EmptyState
-            icon={ReceiptText}
+            icon={meta?.total === 0 && !search && status === ALL ? ReceiptText : Search}
             title={meta?.total === 0 && !search && status === ALL ? 'No sales orders yet' : 'No matching orders'}
             description={
               meta?.total === 0 && !search && status === ALL
                 ? 'Create your first order — pick a customer and add items from live Tally stock.'
                 : 'Try a different search or filter.'
             }
-          />
+          >
+            {(search || status !== ALL) && (
+              <Button variant="outline" onClick={() => { setSearch(''); setStatus(ALL); setPage(1); }}>
+                Clear filters
+              </Button>
+            )}
+          </EmptyState>
         ) : (
           <>
             <Table>

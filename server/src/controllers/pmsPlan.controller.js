@@ -1,0 +1,332 @@
+const asyncHandler = require('../utils/asyncHandler');
+const ApiError = require('../utils/ApiError');
+const PmsPlan = require('../models/PmsPlan');
+const PmsItem = require('../models/PmsItem');
+const PmsIndent = require('../models/PmsIndent');
+const PmsBatch = require('../models/PmsBatch');
+const PmsBom = require('../models/PmsBom');
+const Setting = require('../models/Setting');
+const { logActivity } = require('../services/activity.service');
+const stock = require('../services/pmsStock.service');
+const planner = require('../services/pmsPlan.service');
+const { hasDesk, canSeeCost, round3, dayToDate } = require('../config/pms');
+
+/**
+ * The monthly plan: planning prepares it around the 25th, management
+ * approves it, and approving raises the indent to purchase. The working is in
+ * services/pmsPlan.service.js.
+ */
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const batchWord = (n) => `${n} ${n === 1 ? 'batch' : 'batches'}`;
+
+const PLAN_REFS = [
+  { path: 'products.item', select: 'code name unit type' },
+  { path: 'materials.item', select: 'code name unit type' },
+  { path: 'purchaseIndent', select: 'number status lines.qty lines.orderedQty' },
+  { path: 'createdBy', select: 'name' },
+  { path: 'submittedBy', select: 'name' },
+  { path: 'decidedBy', select: 'name' },
+];
+
+const planMeta = (user) => ({
+  canPlan: hasDesk(user, 'planning', 'management'),
+  canApprove: hasDesk(user, 'management'),
+  canAsk: hasDesk(user, 'production', 'planning', 'management'),
+  showCost: canSeeCost(user),
+});
+
+/** The plan as a desk sees it: money only for the desks that work with it. */
+function presentPlan(doc, user) {
+  const o = doc.toObject ? doc.toObject() : doc;
+  const showCost = canSeeCost(user);
+  const indent = o.purchaseIndent && o.purchaseIndent.number
+    ? {
+        _id: o.purchaseIndent._id, number: o.purchaseIndent.number, status: o.purchaseIndent.status,
+        lines: o.purchaseIndent.lines.length,
+        ordered: o.purchaseIndent.lines.filter((l) => l.orderedQty + 0.0005 >= l.qty).length,
+      }
+    : null;
+  return {
+    ...o,
+    monthLabel: planner.monthLabel(o.month),
+    historyLabels: (o.historyMonths || []).map((m) => planner.monthLabel(m).slice(0, 3)),
+    purchaseIndent: indent,
+    materials: o.materials.map((m) => (showCost ? m : { ...m, rate: undefined, value: undefined })),
+    totals: showCost ? o.totals : { ...o.totals, toBuyValue: undefined },
+    dayEndFeed: undefined,
+    fedDays: (o.dayEndFeed || []).length,
+  };
+}
+
+/** A short line for the list. */
+const summary = (doc, user) => {
+  const o = doc.toObject ? doc.toObject() : doc;
+  return {
+    _id: o._id, number: o.number, month: o.month, monthLabel: planner.monthLabel(o.month), status: o.status, note: o.note,
+    returnNote: o.returnNote,
+    totals: canSeeCost(user) ? o.totals : { ...o.totals, toBuyValue: undefined },
+    products: o.products.filter((p) => p.toMake > 0).length,
+    warnings: (o.warnings || []).length,
+    createdBy: o.createdBy, submittedAt: o.submittedAt, decidedBy: o.decidedBy, decidedAt: o.decidedAt,
+    purchaseIndent: o.purchaseIndent?.number ? { _id: o.purchaseIndent._id, number: o.purchaseIndent.number, status: o.purchaseIndent.status } : null,
+  };
+};
+
+const livePlanFor = (month) => PmsPlan.findOne({ month, status: { $ne: 'cancelled' } });
+
+// GET /api/pms/plans
+const listPlans = asyncHandler(async (req, res) => {
+  const docs = await PmsPlan.find({}).sort({ month: -1, createdAt: -1 }).limit(60).populate(PLAN_REFS);
+  const now = planner.currentMonth();
+  // The months a plan can be started for: this one and the three after it.
+  const months = [];
+  for (let i = 0; i <= 3; i += 1) {
+    const month = planner.addMonths(now, i);
+    const taken = docs.find((d) => d.month === month && d.status !== 'cancelled');
+    months.push({ month, label: planner.monthLabel(month), plan: taken ? { _id: taken._id, number: taken.number, status: taken.status } : null });
+  }
+  const next = months[1];
+  res.json({
+    success: true,
+    data: docs.map((d) => summary(d, req.user)),
+    meta: {
+      ...planMeta(req.user),
+      months,
+      // From the 25th the plan for next month is due.
+      due: Number(planner.today().slice(8)) >= 25 && !next.plan ? next : null,
+      pending: docs.filter((d) => d.status === 'pending').length,
+    },
+  });
+});
+
+async function loadPlan(id) {
+  const doc = await PmsPlan.findById(id);
+  if (!doc) throw ApiError.notFound('Plan not found');
+  return doc;
+}
+
+async function respond(res, doc, user, message, status = 200) {
+  await doc.populate(PLAN_REFS);
+  const [live, setting] = await Promise.all([planner.progress(doc), Setting.getGlobal()]);
+  res.status(status).json({
+    success: true,
+    message,
+    data: { ...presentPlan(doc, user), progress: live, calendar: planner.daysOf(doc.month).map((d) => ({ date: d, off: planner.isSunday(d) })) },
+    meta: { ...planMeta(user), today: planner.today(), feedsDayEnd: Boolean(setting.pms.planFeedsDayEnd) },
+  });
+}
+
+// GET /api/pms/plans/:id
+const getPlan = asyncHandler(async (req, res) => {
+  await respond(res, await loadPlan(req.params.id), req.user);
+});
+
+// POST /api/pms/plans — start the plan for a month; the system fills in its
+// suggestion and the planner takes it from there.
+const startPlan = asyncHandler(async (req, res) => {
+  const { month, note } = req.body;
+  const now = planner.currentMonth();
+  if (month < now) throw ApiError.badRequest(`${planner.monthLabel(month)} is over — a plan is made for this month or one ahead`);
+  if (month > planner.addMonths(now, 3)) throw ApiError.badRequest('That is too far ahead — plan at most three months out');
+
+  // Checked and saved in one queue: two taps at once must not make two plans for the month.
+  const doc = await stock.withStockLock(async () => {
+    const taken = await livePlanFor(month);
+    if (taken) throw ApiError.badRequest(`${taken.number} is already the plan for ${planner.monthLabel(month)} — open that one`);
+    const plan = new PmsPlan({ number: await stock.nextNumber('PLN'), month, note, createdBy: req.user._id });
+    await planner.workOut(plan);
+    await plan.save();
+    return plan;
+  });
+  await logActivity({
+    userId: req.user._id, action: 'PMS_PLAN_STARTED', entity: 'PmsPlan', entityId: doc._id,
+    details: `Started ${doc.number}, the production plan for ${planner.monthLabel(month)}`, ip: req.ip,
+  });
+  await respond(res, doc, req.user, `${doc.number} started for ${planner.monthLabel(month)}`, 201);
+});
+
+// PUT /api/pms/plans/:id — save what the planner typed and work the figures
+// out again from the live stock.
+const savePlan = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  if (doc.status !== 'draft') throw ApiError.badRequest(doc.status === 'pending' ? 'This plan is with management — it cannot be changed until it comes back' : 'This plan is closed');
+  if (req.body.note !== undefined) doc.note = req.body.note;
+  await planner.workOut(doc, req.body);
+  await doc.save();
+  await respond(res, doc, req.user, 'Plan saved — worked out again from the stock as it stands');
+});
+
+// POST /api/pms/plans/:id/submit — to management.
+const submitPlan = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  if (doc.status !== 'draft') throw ApiError.badRequest('This plan has already been sent');
+  if (req.body.note !== undefined) doc.note = req.body.note;
+  await planner.workOut(doc, req.body);
+  const toPack = doc.products.some((p) => p.type === 'fg' && p.toMake > 0);
+  if (!doc.totals.batches && !toPack) {
+    await doc.save();
+    throw ApiError.badRequest('There is nothing to make on this plan — enter the demand first');
+  }
+  doc.status = 'pending';
+  doc.submittedBy = req.user._id;
+  doc.submittedAt = new Date();
+  doc.returnNote = '';
+  await doc.save();
+  await logActivity({
+    userId: req.user._id, action: 'PMS_PLAN_SUBMITTED', entity: 'PmsPlan', entityId: doc._id,
+    details: `Sent ${doc.number} (${planner.monthLabel(doc.month)}) for approval — ${batchWord(doc.totals.batches)}`, ip: req.ip,
+  });
+  await respond(res, doc, req.user, `${doc.number} sent to management`);
+});
+
+/** The indent to purchase for everything the plan is short of. */
+async function raisePurchaseIndent(doc, user) {
+  const short = doc.materials.filter((m) => m.toBuy > 0);
+  if (!short.length) return null;
+  const buyable = new Set(
+    (await PmsItem.find({ _id: { $in: short.map((m) => m.item) }, type: { $in: ['rm', 'pm'] }, isActive: true }).select('_id').lean()).map((i) => String(i._id))
+  );
+  const lines = short.filter((m) => buyable.has(String(m.item))).map((m) => ({ item: m.item, qty: round3(m.toBuy), note: '' }));
+  if (!lines.length) return null;
+  const first = `${doc.month}-01`;
+  const neededBy = first > planner.today() ? first : planner.today();
+  return PmsIndent.create({
+    number: await stock.nextNumber('IND'),
+    kind: 'purchase',
+    source: 'plan',
+    neededBy: dayToDate(neededBy),
+    note: `Monthly plan ${doc.number} — ${planner.monthLabel(doc.month)}`,
+    lines,
+    raisedBy: user._id,
+    // Management approved the plan this indent comes from, so it needs no second approval.
+    approval: { by: user._id, at: new Date(), note: 'Approved with the monthly plan' },
+  });
+}
+
+// POST /api/pms/plans/:id/approve — management agrees; the indent goes to purchase.
+const approvePlan = asyncHandler(async (req, res) => {
+  // One queue: approving twice at once would raise the purchase indent twice.
+  const { doc, indent } = await stock.withStockLock(async () => {
+    const plan = await loadPlan(req.params.id);
+    if (plan.status !== 'pending') throw ApiError.badRequest('This plan is not waiting for approval');
+    const raised = await raisePurchaseIndent(plan, req.user);
+    plan.status = 'approved';
+    plan.purchaseIndent = raised?._id || null;
+    plan.decidedBy = req.user._id;
+    plan.decidedAt = new Date();
+    plan.decisionNote = req.body.note || '';
+    await planner.feedDayEnd(plan, req.user);
+    await plan.save();
+    return { doc: plan, indent: raised };
+  });
+  await logActivity({
+    userId: req.user._id, action: 'PMS_PLAN_APPROVED', entity: 'PmsPlan', entityId: doc._id,
+    details: `Approved ${doc.number} (${planner.monthLabel(doc.month)})${indent ? ` — ${indent.number} raised for ${plural(indent.lines.length, 'item')}` : ''}`, ip: req.ip,
+  });
+  await respond(
+    res, doc, req.user,
+    indent ? `${doc.number} approved — ${indent.number} sent to purchase for ${plural(indent.lines.length, 'item')}` : `${doc.number} approved — nothing needs buying`
+  );
+});
+
+// POST /api/pms/plans/:id/return — back to the planner with a reason.
+const returnPlan = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  if (doc.status !== 'pending') throw ApiError.badRequest('This plan is not waiting for approval');
+  if (!req.body.note) throw ApiError.badRequest('Say what should change');
+  doc.status = 'draft';
+  doc.returnNote = req.body.note;
+  await doc.save();
+  await logActivity({
+    userId: req.user._id, action: 'PMS_PLAN_RETURNED', entity: 'PmsPlan', entityId: doc._id,
+    details: `Sent ${doc.number} (${planner.monthLabel(doc.month)}) back for changes — ${doc.returnNote}`, ip: req.ip,
+  });
+  await respond(res, doc, req.user, `${doc.number} sent back for changes`);
+});
+
+// POST /api/pms/plans/:id/cancel — the planner while it is theirs, management
+// once it is approved. Papers already raised from it stay as they are.
+const cancelPlan = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  if (doc.status === 'cancelled') throw ApiError.badRequest('This plan is already cancelled');
+  if (doc.status === 'approved' && !hasDesk(req.user, 'management')) throw ApiError.forbidden('Only management can cancel an approved plan');
+  if (doc.status === 'approved' && !req.body.note) throw ApiError.badRequest('Say why the approved plan is being cancelled');
+  const wasApproved = doc.status === 'approved';
+  doc.status = 'cancelled';
+  doc.decidedBy = req.user._id;
+  doc.decidedAt = new Date();
+  doc.decisionNote = req.body.note || '';
+  await planner.feedDayEnd(doc, req.user); // takes its day targets off the Day End Report
+  await doc.save();
+  const raised = wasApproved && doc.purchaseIndent ? await PmsIndent.findById(doc.purchaseIndent).select('number status').lean() : null;
+  await logActivity({
+    userId: req.user._id, action: 'PMS_PLAN_CANCELLED', entity: 'PmsPlan', entityId: doc._id,
+    details: `Cancelled ${doc.number} (${planner.monthLabel(doc.month)})`, ip: req.ip,
+  });
+  const indent = raised?.status === 'open' ? raised.number : '';
+  await respond(res, doc, req.user, indent ? `${doc.number} cancelled — ${indent} is still open with purchase, close it there if it should not be bought` : `${doc.number} cancelled`);
+});
+
+// PUT /api/pms/plans/:id/days — move the batches around the month. Allowed on
+// an approved plan too: the month's quantities are fixed, the days are not.
+const saveDays = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  if (!['draft', 'approved'].includes(doc.status)) {
+    throw ApiError.badRequest(doc.status === 'pending' ? 'This plan is with management — the day targets can be moved once it is back' : 'This plan is closed');
+  }
+  if (req.body.auto) {
+    doc.daysSet = false;
+    planner.placeDays(doc);
+  } else {
+    const inMonth = new Set(planner.daysOf(doc.month));
+    const recipes = new Map(doc.recipes.map((r) => [String(r.bomRoot), r]));
+    const cells = new Map();
+    for (const d of req.body.days || []) {
+      if (!inMonth.has(d.date)) throw ApiError.badRequest(`${d.date} is not in ${planner.monthLabel(doc.month)}`);
+      if (!recipes.has(d.bom)) throw ApiError.badRequest('A recipe on the day targets is not on this plan');
+      if (d.batches > 0) cells.set(`${d.date}|${d.bom}`, { date: d.date, bomRoot: d.bom, batches: Math.round(d.batches) });
+    }
+    doc.days = [...cells.values()].sort((a, b) => a.date.localeCompare(b.date));
+    doc.daysSet = true;
+  }
+  const fed = doc.status === 'approved' ? await planner.feedDayEnd(doc, req.user) : null;
+  await doc.save();
+  // The day targets of an approved plan are what the floor works to: a change is recorded.
+  if (doc.status === 'approved') {
+    await logActivity({
+      userId: req.user._id, action: 'PMS_PLAN_DAYS_MOVED', entity: 'PmsPlan', entityId: doc._id,
+      details: `${req.body.auto ? 'Spread the batches evenly' : 'Moved the day targets'} on approved ${doc.number} (${planner.monthLabel(doc.month)})`, ip: req.ip,
+    });
+  }
+  await respond(
+    res, doc, req.user,
+    req.body.auto ? 'Batches spread evenly over the working days' : `Day targets saved${fed?.kept ? ` — ${plural(fed.kept, 'figure')} typed on the Day End Report left as typed` : ''}`
+  );
+});
+
+// GET /api/pms/plans/today — what the approved plan asks of the floor today.
+// The floor starts its batches from this list: what is planned for today,
+// what is left over from earlier days of the month, and what is on the go.
+const todayTargets = asyncHandler(async (req, res) => {
+  const board = await planner.dayBoard();
+  if (!board.plan) return res.json({ success: true, data: null, meta: { date: board.date, canStartUnplanned: hasDesk(req.user, 'planning', 'management') } });
+  // A recipe revised since the plan was approved is started from the version in use now.
+  const live = new Map(
+    (await PmsBom.find({ rootId: { $in: board.targets.map((t) => t.bomRoot) }, status: 'active' }).select('rootId name batchSizeKg batchPrefix').lean())
+      .map((b) => [String(b.rootId), b])
+  );
+  return res.json({
+    success: true,
+    data: {
+      _id: board.plan._id, number: board.plan.number, monthLabel: board.plan.monthLabel, date: board.date,
+      targets: board.targets.map((t) => {
+        const bom = live.get(String(t.bomRoot));
+        return { ...t, bom: bom?._id || null, name: bom?.name || t.name, batchSizeKg: bom?.batchSizeKg || t.batchSizeKg, batchPrefix: bom?.batchPrefix || '' };
+      }),
+    },
+    meta: { date: board.date, canStart: hasDesk(req.user, 'production', 'management'), canStartUnplanned: hasDesk(req.user, 'planning', 'management') },
+  });
+});
+
+module.exports = { listPlans, getPlan, startPlan, savePlan, submitPlan, approvePlan, returnPlan, cancelPlan, saveDays, todayTargets };

@@ -6,6 +6,7 @@ import useAutoRefresh from '@/lib/useAutoRefresh';
 import { cn, formatCurrency, formatDate, formatDateTime, formatQty, todayInput } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import TableSkeleton from '@/components/shared/TableSkeleton';
+import LoadError from '@/components/shared/LoadError';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -39,7 +40,7 @@ function Section({ title, hint, action, children }) {
     <Card className="mb-4 overflow-hidden break-inside-avoid">
       <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
         <div className="min-w-0">
-          <h2 className="font-display text-sm sm:text-base font-bold uppercase tracking-wide">{title}</h2>
+          <h2 className="text-base font-semibold leading-tight">{title}</h2>
           {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
         </div>
         {action && <div className="shrink-0 print:hidden">{action}</div>}
@@ -80,7 +81,7 @@ function ExpiryBadge({ expiry }) {
       variant="outline"
       title={detail}
       className={cn(
-        'text-[10px] font-bold tracking-wide',
+        'text-[10px] font-semibold tracking-wide',
         critical
           ? 'border-red-200 bg-red-100 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300'
           : 'border-emerald-200 bg-emerald-100 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300'
@@ -91,19 +92,28 @@ function ExpiryBadge({ expiry }) {
   );
 }
 
-/** A KPI figure against its target: green once met, red until then. */
+/**
+ * A KPI figure against its target: green with a tick once met, red until then
+ * — the tick (and the label read aloud) carry it, not the colour alone.
+ */
 function TargetFigure({ value, met }) {
   return (
     <span
+      title={met ? 'Target met' : 'Below target'}
       className={cn(
-        'inline-flex min-w-[2.25rem] justify-center rounded-md px-2 py-0.5 text-sm font-semibold tabular-nums',
+        'inline-flex min-w-[2.25rem] items-center justify-center gap-1 rounded-md px-2 py-0.5 text-sm font-semibold tabular-nums',
         met ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-red-500/10 text-red-700 dark:text-red-400'
       )}
     >
+      {met && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
       {value}
+      <span className="sr-only">{met ? ' — target met' : ' — below target'}</span>
     </span>
   );
 }
+
+/** The figure a row is about, a step heavier than its note. */
+const Fig = ({ children, className }) => <span className={cn('font-semibold', className)}>{children}</span>;
 
 function StatusMark({ ok }) {
   if (ok == null) return <span className="text-muted-foreground">—</span>;
@@ -510,7 +520,7 @@ function SalesTable({ sales, receivablesAsOf, dayEndLive }) {
       'Total Sales',
       ts.live ? (
         <>
-          <b>{formatCurrency(ts.today.value)}</b>
+          <Fig>{formatCurrency(ts.today.value)}</Fig>
           <Sub>{plural(ts.today.count, 'invoice')} · before GST</Sub>
         </>
       ) : (
@@ -526,7 +536,7 @@ function SalesTable({ sales, receivablesAsOf, dayEndLive }) {
     [
       'Orders Received',
       <>
-        <b>{or.today.count}</b>
+        <Fig>{or.today.count}</Fig>
         <Sub>{formatCurrency(or.today.value)}</Sub>
       </>,
       <>
@@ -537,7 +547,7 @@ function SalesTable({ sales, receivablesAsOf, dayEndLive }) {
     [
       'Orders Dispatched',
       <>
-        <b>{od.today.count}</b>
+        <Fig>{od.today.count}</Fig>
         <Sub>{formatCurrency(od.today.value)}</Sub>
       </>,
       <>
@@ -549,7 +559,7 @@ function SalesTable({ sales, receivablesAsOf, dayEndLive }) {
       'Collection Received',
       col.live ? (
         <span title={col.rows.map((r) => `${r.party} — ${formatCurrency(r.amount)}${r.voucherNumber ? ` (Rcpt ${r.voucherNumber})` : ''}`).join('\n') || undefined}>
-          <b>{formatCurrency(col.today.value)}</b>
+          <Fig>{formatCurrency(col.today.value)}</Fig>
           <Sub>{plural(col.today.count, 'receipt')}</Sub>
         </span>
       ) : (
@@ -564,7 +574,7 @@ function SalesTable({ sales, receivablesAsOf, dayEndLive }) {
     ],
     [
       'Outstanding Receivables',
-      rc ? <b>{formatCurrency(rc.total)}</b> : dayEndLive ? <span className="text-xs text-muted-foreground">—</span> : waitingDayEnd,
+      rc ? <Fig>{formatCurrency(rc.total)}</Fig> : dayEndLive ? <span className="text-xs text-muted-foreground">—</span> : waitingDayEnd,
       rc ? (
         <Sub>
           {plural(rc.customers, 'customer')}
@@ -700,7 +710,7 @@ function DuesTable({ dues, onFollowUpSaved }) {
                   {r.group && !/^sundry debtors$/i.test(r.group) && <Sub>{r.group}</Sub>}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
-                  <b>{formatCurrency(r.amount)}</b>
+                  <Fig>{formatCurrency(r.amount)}</Fig>
                   {r.overdue > 0 && <Sub>{formatCurrency(r.overdue)} past due</Sub>}
                 </TableCell>
                 <TableCell>
@@ -930,7 +940,7 @@ function ClosingStockTable({ stock }) {
         <TableFooter>
           <TableRow>
             <TableCell className="font-semibold">Total Closing Stock</TableCell>
-            <TableCell className="text-right tabular-nums font-bold">{formatCurrency(stock.total)}</TableCell>
+            <TableCell className="text-right tabular-nums font-semibold">{formatCurrency(stock.total)}</TableCell>
             <TableCell />
           </TableRow>
         </TableFooter>
@@ -970,10 +980,10 @@ function TopStockTable({ top }) {
       </div>
       <div className="grid gap-1 border-t px-4 py-3 text-sm sm:grid-cols-2">
         <p>
-          Top 20% Stock Value: <b className="tabular-nums">{formatCurrency(top.value)}</b>
+          Top 20% Stock Value: <Fig className="tabular-nums">{formatCurrency(top.value)}</Fig>
         </p>
         <p className="sm:text-right">
-          % of Total Closing Stock: <b className="tabular-nums">{pct(top.pctOfTotal)}</b>
+          % of Total Closing Stock: <Fig className="tabular-nums">{pct(top.pctOfTotal)}</Fig>
           <span className="text-xs text-muted-foreground"> ({top.count} of {top.of} SKUs held)</span>
         </p>
       </div>
@@ -997,6 +1007,7 @@ export default function DayEndReport() {
   });
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [planOpen, setPlanOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -1005,8 +1016,12 @@ export default function DayEndReport() {
     try {
       const { data } = await api.get('/day-end', { params: { date } });
       setReport(data.data);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -1027,41 +1042,57 @@ export default function DayEndReport() {
 
   const r = report;
   const dayEndLive = Boolean(r?.feed?.dayEnd?.at);
+  // A day that failed to load must not leave another day's figures on screen
+  // under its date; a failed refresh of the same day keeps them.
+  const failed = Boolean(error) && (!r || r.date !== date);
 
   return (
     <div>
-      <PageHeader title="Day End Report" description="Sales, team KPI, dues, production and closing stock for the day — from the CRM and Tally">
+      <PageHeader title="Day End Report" />
+
+      {/* On paper the top bar is gone, so the sheet carries its own heading. */}
+      <div className="mb-3 hidden print:block">
+        <p className="text-lg font-semibold">Day End Report</p>
+        <p className="text-xs text-muted-foreground">Sales, team KPI, dues, production and closing stock for the day — from the CRM and Tally</p>
+      </div>
+
+      {/* The first row: the day, and what to do with its sheet. On paper only the date line prints. */}
+      <div className="workspace-toolbar mb-4 print:mb-3 print:block print:border-0 print:bg-transparent print:p-0 print:shadow-none">
         <Input
           type="date"
+          aria-label="Report date"
           className="w-auto print:hidden"
           value={date}
           max={r?.today || todayInput()}
           onChange={(e) => e.target.value && setDate(e.target.value)}
         />
-        <Button variant="outline" onClick={load} className="print:hidden">
-          <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} /> Refresh
-        </Button>
-        <Button variant="outline" onClick={() => setSettingsOpen(true)} disabled={!r} className="print:hidden">
-          <Settings2 className="h-4 w-4" /> Settings
-        </Button>
-        <Button onClick={() => window.print()} disabled={!r} className="print:hidden">
-          <Printer className="h-4 w-4" /> Print
-        </Button>
-      </PageHeader>
+        {r && !failed && (
+          <p className="min-w-0 flex-1 text-sm">
+            <span className="text-muted-foreground">Date:</span> <Fig>{prettyDay(r.date)}</Fig>
+            {r.date === r.today && <span className="text-xs text-muted-foreground"> · figures as of the latest Tally push</span>}
+          </p>
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2 print:hidden">
+          <Button variant="outline" onClick={() => load()}>
+            <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} /> Refresh
+          </Button>
+          <Button variant="outline" onClick={() => setSettingsOpen(true)} disabled={!r}>
+            <Settings2 className="h-4 w-4" /> Settings
+          </Button>
+          <Button onClick={() => window.print()} disabled={!r || failed}>
+            <Printer className="h-4 w-4" /> Print
+          </Button>
+        </div>
+      </div>
 
-      {!r ? (
+      {failed ? (
+        <LoadError what={`the report for ${prettyDay(date)}`} error={error} onRetry={() => load()} />
+      ) : !r ? (
         <Card>
           <TableSkeleton rows={10} />
         </Card>
       ) : (
         <div className={cn('transition-opacity', loading && 'opacity-60')}>
-          <Card className="mb-4 px-4 py-3 text-sm">
-            <p>
-              <span className="text-muted-foreground">Date:</span> <b>{prettyDay(r.date)}</b>
-              {r.date === r.today && <span className="text-xs text-muted-foreground"> · figures as of the latest Tally push</span>}
-            </p>
-          </Card>
-
           <FeedStatus feed={r.feed} />
 
           <Section title="Sales" hint="Total sales are Tally sales invoices at basic value (before GST); orders are the CRM's sales orders">

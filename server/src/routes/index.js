@@ -262,6 +262,11 @@ router.get('/day-end', authenticate, authorize(ADMIN), dayEnd.getDayEndReport);
 router.put('/day-end/plan', authenticate, authorize(ADMIN), validate(v.dayEndPlanSchema), dayEnd.saveProductionPlan);
 router.put('/day-end/follow-up', authenticate, authorize(ADMIN), validate(v.dayEndFollowUpSchema), dayEnd.saveFollowUp);
 
+// ---------- Plant (PMS) ----------
+// Purchase, receiving and QC, stores, production, stock count and costing —
+// its own router, gated by the plant desks (User.modules pms_*).
+router.use('/pms', require('./pms.routes'));
+
 // ---------- In-app notifications (the header bell) ----------
 router.get('/notifications', authenticate, notifications.listNotifications);
 router.post('/notifications/read-all', authenticate, notifications.markAllRead);

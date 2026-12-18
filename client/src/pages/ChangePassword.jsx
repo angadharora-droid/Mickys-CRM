@@ -5,7 +5,9 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
+import { homeFor } from '@/components/layout/ProtectedRoute';
 import PageHeader from '@/components/shared/PageHeader';
+import { BackLink, Segmented } from '@/components/plant/PlantBits';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -41,8 +43,16 @@ const makeSchema = (mode) =>
       path: ['confirmPassword'],
     });
 
+/** Where "back" goes from a page that is not in the menu: the user's own home. */
+const HOME_LABELS = [['/plant', 'Plant'], ['/sales', 'Sales Orders'], ['/cif-rates', 'CIF Rates']];
+const homeLink = (user) => {
+  const to = homeFor(user);
+  return { to, label: HOME_LABELS.find(([path]) => to.startsWith(path))?.[1] || 'Dashboard' };
+};
+
 export default function ChangePassword() {
   const { user } = useAuth();
+  const home = homeLink(user);
   const isAdmin = user?.role === 'admin';
   const [mode, setMode] = useState('text');
   const [submitting, setSubmitting] = useState(false);
@@ -84,62 +94,58 @@ export default function ChangePassword() {
   };
 
   return (
-    <div className="max-w-lg">
-      <PageHeader title="Change Password" description="Update your account PIN or password" />
+    <div className="mx-auto max-w-xl">
+      <BackLink to={home.to}>{home.label}</BackLink>
+      <PageHeader showTitle title="Change Password" description="Update your account PIN or password" />
       <Card>
         <CardContent className="pt-6">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
             <div className="space-y-2">
-              <Label>Current PIN or password</Label>
-              <Input type="password" autoComplete="current-password" {...register('currentPassword')} />
+              <Label htmlFor="pw-current">Current PIN or password</Label>
+              <Input id="pw-current" type="password" autoComplete="current-password" {...register('currentPassword')} />
               {errors.currentPassword && <p className="text-sm text-destructive">{errors.currentPassword.message}</p>}
             </div>
 
-            <div className="space-y-2">
-              <Label>New PIN or password</Label>
-              <div className={`grid gap-2 ${modes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                {modes.map((m) => (
-                  <Button
-                    key={m.value}
-                    type="button"
-                    size="sm"
-                    variant={activeMode === m.value ? 'default' : 'outline'}
-                    onClick={() => switchMode(m.value)}
-                  >
-                    {m.label}
-                  </Button>
-                ))}
+            <div className="space-y-4 border-t pt-5">
+              <div className="space-y-2">
+                <Label>New PIN or password</Label>
+                <Segmented aria-label="New PIN or password" value={activeMode} onChange={switchMode} options={modes} />
+                <p className="text-xs text-muted-foreground">
+                  {CREDENTIAL_HINT}.{isAdmin && ' Admin accounts may also use a 4-digit PIN.'}
+                </p>
               </div>
-              <p className="text-xs text-muted-foreground">
-                {CREDENTIAL_HINT}.{isAdmin && ' Admin accounts may also use a 4-digit PIN.'}
-              </p>
+
+              <div className="space-y-2">
+                <Label htmlFor="pw-new">{isPin ? `New ${pinLength}-digit PIN` : 'New password'}</Label>
+                <Input
+                  id="pw-new"
+                  type="password"
+                  autoComplete="new-password"
+                  inputMode={isPin ? 'numeric' : undefined}
+                  maxLength={isPin ? pinLength : undefined}
+                  {...register('newPassword')}
+                />
+                {errors.newPassword && <p className="text-sm text-destructive">{errors.newPassword.message}</p>}
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="pw-confirm">{isPin ? 'Confirm new PIN' : 'Confirm new password'}</Label>
+                <Input
+                  id="pw-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  inputMode={isPin ? 'numeric' : undefined}
+                  maxLength={isPin ? pinLength : undefined}
+                  {...register('confirmPassword')}
+                />
+                {errors.confirmPassword && <p className="text-sm text-destructive">{errors.confirmPassword.message}</p>}
+              </div>
             </div>
 
-            <div className="space-y-2">
-              <Label>{isPin ? `New ${pinLength}-digit PIN` : 'New password'}</Label>
-              <Input
-                type="password"
-                autoComplete="new-password"
-                inputMode={isPin ? 'numeric' : undefined}
-                maxLength={isPin ? pinLength : undefined}
-                {...register('newPassword')}
-              />
-              {errors.newPassword && <p className="text-sm text-destructive">{errors.newPassword.message}</p>}
+            <div className="flex justify-end border-t pt-5">
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Updating…' : isPin ? 'Update PIN' : 'Update password'}
+              </Button>
             </div>
-            <div className="space-y-2">
-              <Label>{isPin ? 'Confirm new PIN' : 'Confirm new password'}</Label>
-              <Input
-                type="password"
-                autoComplete="new-password"
-                inputMode={isPin ? 'numeric' : undefined}
-                maxLength={isPin ? pinLength : undefined}
-                {...register('confirmPassword')}
-              />
-              {errors.confirmPassword && <p className="text-sm text-destructive">{errors.confirmPassword.message}</p>}
-            </div>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? 'Updating…' : isPin ? 'Update PIN' : 'Update password'}
-            </Button>
           </form>
         </CardContent>
       </Card>

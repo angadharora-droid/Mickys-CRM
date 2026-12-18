@@ -8,8 +8,9 @@ import {
 import { CUR_SYMBOL, EXPORT_CURRENCIES, currencyDecimals } from '@/lib/currencies';
 import { cn, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
-import StatCard from '@/components/shared/StatCard';
+import StatTile from '@/components/shared/StatTile';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import Pagination from '@/components/shared/Pagination';
 import PortCombobox, { usePorts } from '@/components/shared/PortCombobox';
@@ -221,7 +222,7 @@ export function RateDialog({ open, source, route = null, ports = NO_PORTS, valid
 
         {source?.status === 'pending' && (
           <div className="rounded-lg border bg-muted/30 p-3 text-sm">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">Waiting on this rate</p>
+            <p className="eyebrow mb-1">Waiting on this rate</p>
             <Requesters requests={source.requests} />
             {last && (
               <p className="mt-2 text-xs text-muted-foreground">
@@ -271,6 +272,7 @@ export default function CifRates() {
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const ports = usePorts();
   // null = closed · { source } = answering / renewing a row · { source: null } = a new route
   const [dialog, setDialog] = useState(null);
@@ -283,8 +285,11 @@ export default function CifRates() {
       const { data } = await api.get('/cif-rates', { params });
       setRows(data.data);
       setMeta(data.meta);
+      setLoadError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      // A failed background re-read keeps what is on screen; a failed load
+      // shows the error in place of the list (never as "nobody is waiting").
+      if (!silent) setLoadError(apiError(err));
     } finally {
       if (!silent) setLoading(false);
     }
@@ -308,25 +313,61 @@ export default function CifRates() {
 
   const counts = meta?.counts || {};
   const validHours = meta?.validHours || 48;
+  const pickTab = (v) => { setTab(v); setPage(1); };
+
+  // The three queues as figures; each one opens its own list.
+  const tiles = [
+    { key: 'pending', label: 'Waiting for a rate', value: counts.pending, hint: 'Routes a sales executive has asked for', icon: Clock, tone: counts.pending == null ? 'muted' : counts.pending > 0 ? 'warning' : 'success' },
+    { key: 'live', label: 'Rates in force', value: counts.live, hint: `Usable on a CIF kit · each valid ${validHours} h`, icon: Ship, tone: 'primary' },
+    { key: 'history', label: 'Expired or replaced', value: counts.history, hint: 'Kept as the rate history', icon: Anchor, tone: 'muted' },
+  ];
 
   return (
-    <div>
-      <PageHeader
-        title="CIF Rates"
-        description={`Freight + insurance by route, asked for by the sales team. Each rate is valid for ${validHours} hours.`}
-      >
-        <Button variant="outline" onClick={() => fetchRates()}>
-          <RefreshCw className="h-4 w-4" /> Refresh
-        </Button>
-        {canEnter && (
-          <Button onClick={() => setDialog({ source: null })}>
-            <Plus className="h-4 w-4" /> Add rate
+    <div className="space-y-4">
+      <PageHeader title="CIF Rates" />
+
+      {/* ---- first row: which list, finding a port, and the desk's actions ---- */}
+      <div className="workspace-toolbar">
+        <Tabs value={tab} onValueChange={pickTab}>
+          <TabsList aria-label="Which rates" className="h-auto flex-wrap">
+            <TabsTrigger value="pending">Waiting{counts.pending != null ? ` (${counts.pending})` : ''}</TabsTrigger>
+            <TabsTrigger value="live">In force{counts.live != null ? ` (${counts.live})` : ''}</TabsTrigger>
+            <TabsTrigger value="history">History{counts.history != null ? ` (${counts.history})` : ''}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input type="search" aria-label="Search a port" placeholder="Search a port…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => fetchRates()}>
+            <RefreshCw className="h-4 w-4" /> Refresh
           </Button>
-        )}
-      </PageHeader>
+          {canEnter && (
+            <Button onClick={() => setDialog({ source: null })}>
+              <Plus className="h-4 w-4" /> Add rate
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-3">
+        {tiles.map((t) => (
+          <StatTile
+            key={t.key}
+            icon={t.icon}
+            tone={t.tone}
+            label={t.label}
+            value={t.value ?? '—'}
+            hint={t.hint}
+            onClick={() => pickTab(t.key)}
+            className={cn(tab === t.key && 'border-primary/50 ring-2 ring-primary/20')}
+          />
+        ))}
+      </div>
 
       {!canEnter && (
-        <Alert className="mb-4">
+        <Alert>
           <Info className="h-4 w-4" />
           <AlertDescription>
             You can see the requests and the rates, but only the CIF rate user can enter a rate. An admin chooses who
@@ -335,54 +376,40 @@ export default function CifRates() {
         </Alert>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-3 mb-4">
-        <StatCard title="Waiting for a rate" value={counts.pending ?? '—'} hint="Routes a sales executive has asked for" icon={Clock} tone={counts.pending > 0 ? 'warning' : 'success'} />
-        <StatCard title="Rates in force" value={counts.live ?? '—'} hint={`Usable on a CIF kit right now`} icon={Ship} tone="primary" />
-        <StatCard title="Expired or replaced" value={counts.history ?? '—'} hint="Kept as the rate history" icon={Anchor} tone="gold" />
-      </div>
-
-      <Card className="p-4 mb-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <Tabs value={tab} onValueChange={(v) => { setTab(v); setPage(1); }}>
-            <TabsList className="flex-wrap h-auto">
-              <TabsTrigger value="pending">Waiting{counts.pending != null ? ` (${counts.pending})` : ''}</TabsTrigger>
-              <TabsTrigger value="live">In force{counts.live != null ? ` (${counts.live})` : ''}</TabsTrigger>
-              <TabsTrigger value="history">History{counts.history != null ? ` (${counts.history})` : ''}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <div className="relative md:w-72">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Search a port…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          </div>
-        </div>
-      </Card>
-
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton rows={5} />
+        ) : loadError ? (
+          <LoadError bare what="the CIF rates" error={loadError} onRetry={() => fetchRates()} />
         ) : rows.length === 0 ? (
-          <EmptyState
-            icon={Anchor}
-            title={tab === 'pending' ? 'Nobody is waiting for a rate' : tab === 'live' ? 'No rates in force' : 'No history yet'}
-            description={
-              tab === 'pending'
-                ? 'A route appears here the moment a sales executive asks for its CIF rate.'
-                : tab === 'live'
-                  ? `Rates entered in the last ${validHours} hours show here until they lapse.`
-                  : 'Rates move here once they expire or are replaced.'
-            }
-          />
+          search ? (
+            <EmptyState icon={Search} title="No matching route" description="Try another port or country.">
+              <Button variant="outline" onClick={() => { setSearch(''); setPage(1); }}>Clear search</Button>
+            </EmptyState>
+          ) : (
+            <EmptyState
+              icon={Anchor}
+              title={tab === 'pending' ? 'Nobody is waiting for a rate' : tab === 'live' ? 'No rates in force' : 'No history yet'}
+              description={
+                tab === 'pending'
+                  ? 'A route appears here the moment a sales executive asks for its CIF rate.'
+                  : tab === 'live'
+                    ? `Rates entered in the last ${validHours} hours show here until they lapse.`
+                    : 'Rates move here once they expire or are replaced.'
+              }
+            />
+          )
         ) : (
           <>
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Route</TableHead>
+                  <TableHead className="pl-5">Route</TableHead>
                   <TableHead className="hidden sm:table-cell">Load option</TableHead>
                   {tab !== 'pending' && <TableHead className="text-right">Freight + insurance</TableHead>}
                   <TableHead className="hidden md:table-cell">{tab === 'pending' ? 'Asked by' : 'Entered'}</TableHead>
                   <TableHead>{tab === 'pending' ? 'Waiting' : tab === 'live' ? 'Valid until' : 'Ended'}</TableHead>
-                  {canEnter && <TableHead className="text-right">Action</TableHead>}
+                  {canEnter && <TableHead className="pr-5 text-right">Action</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -391,14 +418,14 @@ export default function CifRates() {
                   const soon = tab === 'live' && new Date(r.validUntil).getTime() - Date.now() < 6 * 60 * 60 * 1000;
                   return (
                     <TableRow key={r._id}>
-                      <TableCell>
+                      <TableCell className="pl-5">
                         <p className="font-medium">{routeText(r)}</p>
                         <p className="text-xs text-muted-foreground sm:hidden">{CIF_LOAD_LABELS[r.loadOption]}</p>
                         {r.note && <p className="text-xs text-muted-foreground mt-0.5 max-w-[280px]">{r.note}</p>}
                       </TableCell>
                       <TableCell className="hidden sm:table-cell whitespace-nowrap">{CIF_LOAD_LABELS[r.loadOption]}</TableCell>
                       {tab !== 'pending' && (
-                        <TableCell className="text-right tabular-nums font-semibold whitespace-nowrap">{fmtMoney(r.amount, r.currency)}</TableCell>
+                        <TableCell className="text-right tabular-nums font-medium whitespace-nowrap">{fmtMoney(r.amount, r.currency)}</TableCell>
                       )}
                       <TableCell className="hidden md:table-cell">
                         {tab === 'pending' ? (
@@ -430,8 +457,8 @@ export default function CifRates() {
                         )}
                       </TableCell>
                       {canEnter && (
-                        <TableCell className="text-right">
-                          <Button size="sm" variant={tab === 'pending' ? 'default' : 'outline'} onClick={() => setDialog({ source: r })}>
+                        <TableCell className="pr-5 text-right">
+                          <Button size="sm" variant="outline" onClick={() => setDialog({ source: r })}>
                             {tab === 'pending' ? 'Enter rate' : tab === 'live' ? 'Update' : 'New rate'}
                           </Button>
                         </TableCell>

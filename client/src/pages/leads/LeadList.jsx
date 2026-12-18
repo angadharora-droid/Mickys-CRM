@@ -14,6 +14,7 @@ import StageBadge from '@/components/shared/StageBadge';
 import ScoreBadge from '@/components/shared/ScoreBadge';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -29,7 +30,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  ChevronDown, ChevronRight, Plus, Search, FilterX, Contact, AlertTriangle, Lock, UserCog, X, Loader2,
+  ChevronDown, ChevronRight, Plus, Search, SearchX, FilterX, Contact, AlertTriangle, Lock, UserCog, X, Loader2,
 } from 'lucide-react';
 
 const ALL = '__all__';
@@ -63,6 +64,7 @@ export default function LeadList() {
   const [leads, setLeads] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [expandedRows, setExpandedRows] = useState({});
   const [execs, setExecs] = useState([]);
   const [creators, setCreators] = useState([]);
@@ -149,8 +151,10 @@ export default function LeadList() {
       const { data } = await api.get('/leads', { params });
       setLeads(data.data);
       setMeta(data.meta);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      // Shown in place of the table — a failed load must never read as "no leads".
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -244,26 +248,33 @@ export default function LeadList() {
 
   return (
     <div>
-      <PageHeader title="Leads & Kits" description="Capture clients and generate their sales kits">
+      <PageHeader title="Leads & Kits" />
+
+      {/* First row: find a lead, narrow the list, and the page's one action. */}
+      <div className="workspace-toolbar mb-4">
+        <div className="relative min-w-[16rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search leads"
+            placeholder="Search ref no, client, email…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => setFilter('q', e.target.value)}
+          />
+        </div>
+        {hasFilters && (
+          <Button variant="ghost" onClick={clearFilters}>
+            <FilterX className="h-4 w-4" /> Clear filters
+          </Button>
+        )}
         <Button asChild>
           <a href="/leads/new" onClick={(e) => { e.preventDefault(); navigate('/leads/new'); }}>
             <Plus className="h-4 w-4" /> New Lead
           </a>
         </Button>
-      </PageHeader>
 
-      <Card className="p-4 mb-4">
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 xl:grid-cols-6">
-          <div className="relative col-span-2 xl:col-span-2">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search ref no, client, email…"
-              className="pl-9"
-              value={search}
-              onChange={(e) => setFilter('q', e.target.value)}
-            />
-          </div>
-
+        <div className="grid w-full grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
           {/* Funnel stage: New / Live / Client made / Turned down */}
           <Select value={stage} onValueChange={(v) => setFilter('stage', v)}>
             <SelectTrigger><SelectValue placeholder="Funnel stage" /></SelectTrigger>
@@ -441,12 +452,7 @@ export default function LeadList() {
             </SelectContent>
           </Select>
         </div>
-        {hasFilters && (
-          <Button variant="ghost" size="sm" className="mt-3" onClick={clearFilters}>
-            <FilterX className="h-4 w-4" /> Clear filters
-          </Button>
-        )}
-      </Card>
+      </div>
 
       {canSeeAll && selected.size > 0 && (
         <Card className="mb-4 p-3">
@@ -458,7 +464,7 @@ export default function LeadList() {
               <Button variant="ghost" size="sm" onClick={() => setSelected(new Set())}>
                 <X className="h-4 w-4" /> Clear
               </Button>
-              <Button size="sm" onClick={openReassign}>
+              <Button variant="outline" size="sm" onClick={openReassign}>
                 <UserCog className="h-4 w-4" /> Reassign
               </Button>
             </div>
@@ -469,12 +475,20 @@ export default function LeadList() {
       <Card>
         {loading ? (
           <TableSkeleton />
+        ) : loadError ? (
+          <LoadError bare what="the leads" error={loadError} onRetry={fetchLeads} />
         ) : leads.length === 0 ? (
           <EmptyState
-            icon={Contact}
-            title="No leads yet"
+            icon={hasFilters ? SearchX : Contact}
+            title={hasFilters ? 'No matching leads' : 'No leads yet'}
             description={hasFilters ? 'Try adjusting your filters.' : 'Create your first lead to generate a sales kit.'}
-          />
+          >
+            {hasFilters && (
+              <Button variant="outline" onClick={clearFilters}>
+                <FilterX className="h-4 w-4" /> Clear filters
+              </Button>
+            )}
+          </EmptyState>
         ) : (
           <>
             <Table>

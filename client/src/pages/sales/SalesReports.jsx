@@ -7,6 +7,7 @@ import { ROLES } from '@/lib/constants';
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,7 +21,7 @@ import {
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
-import { Download, FileSpreadsheet, Loader2, CalendarRange } from 'lucide-react';
+import { Download, FileSpreadsheet, Loader2 } from 'lucide-react';
 
 const ALL_EXECS = '__all__';
 const PREVIEW_CAP = 300;
@@ -109,6 +110,7 @@ export default function SalesReports() {
   const [limitPending, setLimitPending] = useState(false);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [downloading, setDownloading] = useState('');
 
   // Report catalog (types + labels) — the server decides what this user may run,
@@ -154,11 +156,14 @@ export default function SalesReports() {
     try {
       const { data } = await api.get(`/sales-reports/${type}`, { params: query });
       setReport(data.data);
+      setError('');
     } catch (err) {
       // A failed background refresh keeps the same report on screen.
       if (silent) return;
       // Never leave the previous report's rows on screen under the new title.
       setReport(null);
+      // …and never let a failed run read as "nothing to show".
+      setError(apiError(err));
       toast.error(apiError(err));
     } finally {
       if (!silent) setLoading(false);
@@ -243,90 +248,78 @@ export default function SalesReports() {
       : null;
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Sales Reports"
-        description="Build, preview and export sales order reports to Excel"
-      >
-        <Button variant="outline" onClick={downloadAll} disabled={Boolean(downloading) || !from || !to}>
+    <div className="space-y-4">
+      <PageHeader title="Sales Reports" />
+
+      {/* The first row: which report, over which period, for whom — and the whole workbook. */}
+      <div className="workspace-toolbar items-end">
+        <div className="w-full space-y-1.5 sm:w-52">
+          <Label htmlFor="report-type">Report</Label>
+          <Select value={type} onValueChange={setType}>
+            <SelectTrigger id="report-type"><SelectValue placeholder="Select a report" /></SelectTrigger>
+            <SelectContent>
+              {(catalog.length ? catalog : [{ type: 'register', label: 'Order Register' }]).map((c) => (
+                <SelectItem key={c.type} value={c.type}>{c.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="w-full space-y-1.5 sm:w-40">
+          <Label htmlFor="report-period">Period</Label>
+          <Select value={preset} onValueChange={applyPreset}>
+            <SelectTrigger id="report-period"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {PRESETS.map((p) => (
+                <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="report-from">From</Label>
+          <Input id="report-from" type="date" className="w-36" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="report-to">To</Label>
+          <Input id="report-to" type="date" className="w-36" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+        </div>
+        {isAdmin && (
+          <div className="w-full space-y-1.5 sm:w-44">
+            <Label htmlFor="report-exec">Executive</Label>
+            <Select value={execId} onValueChange={setExecId}>
+              <SelectTrigger id="report-exec"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_EXECS}>All executives</SelectItem>
+                {execs.map((e) => (
+                  <SelectItem key={e._id} value={e._id}>{e.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        <Button variant="outline" className="sm:ml-auto" onClick={downloadAll} disabled={Boolean(downloading) || !from || !to}>
           {downloading === 'all' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
           Download all (Excel)
         </Button>
-      </PageHeader>
 
-      {/* Filters */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <CalendarRange className="h-4 w-4 text-muted-foreground" /> Report &amp; Period
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
-            <div className="space-y-1.5">
-              <Label>Report</Label>
-              <Select value={type} onValueChange={setType}>
-                <SelectTrigger><SelectValue placeholder="Select a report" /></SelectTrigger>
-                <SelectContent>
-                  {(catalog.length ? catalog : [{ type: 'register', label: 'Order Register' }]).map((c) => (
-                    <SelectItem key={c.type} value={c.type}>{c.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Period</Label>
-              <Select value={preset} onValueChange={applyPreset}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {PRESETS.map((p) => (
-                    <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>From</Label>
-              <Input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>To</Label>
-              <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
-            </div>
-            {isAdmin && (
-              <div className="space-y-1.5">
-                <Label>Executive</Label>
-                <Select value={execId} onValueChange={setExecId}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL_EXECS}>All executives</SelectItem>
-                    {execs.map((e) => (
-                      <SelectItem key={e._id} value={e._id}>{e.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+        {(type === 'orderBook' || active?.description || periodNote) && (
+          <div className="basis-full space-y-1">
+            {type === 'orderBook' && (
+              <label className="flex items-center gap-2 text-xs font-medium">
+                <Checkbox checked={limitPending} onCheckedChange={(v) => setLimitPending(v === true)} />
+                Only orders booked in this period
+              </label>
             )}
+            {active?.description && <p className="text-xs text-muted-foreground">{active.description}</p>}
+            {periodNote && <p className="text-xs text-muted-foreground">{periodNote}</p>}
           </div>
-
-          {type === 'orderBook' && (
-            <label className="mt-3 flex items-center gap-2 text-xs font-medium">
-              <Checkbox checked={limitPending} onCheckedChange={(v) => setLimitPending(v === true)} />
-              Only orders booked in this period
-            </label>
-          )}
-
-          {active?.description && (
-            <p className="mt-3 text-xs text-muted-foreground">{active.description}</p>
-          )}
-          {periodNote && <p className="mt-1 text-xs text-muted-foreground">{periodNote}</p>}
-        </CardContent>
-      </Card>
+        )}
+      </div>
 
       {/* Preview + export */}
-      <Card>
+      <Card className="overflow-hidden">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base font-semibold flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               {active?.label || 'Report'}
               {current && (
@@ -344,6 +337,8 @@ export default function SalesReports() {
         <CardContent className="p-0">
           {loading ? (
             <TableSkeleton rows={6} />
+          ) : error ? (
+            <LoadError bare what="this report" error={error} onRetry={() => load()} />
           ) : !rows.length ? (
             <EmptyState
               icon={FileSpreadsheet}

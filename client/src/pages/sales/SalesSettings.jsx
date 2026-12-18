@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import PageHeader from '@/components/shared/PageHeader';
-import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { GST_BASIS_OPTIONS } from '@/lib/gst';
 import TallyOrdersSettings from '@/components/sales/TallyOrdersSettings';
-import { AlertTriangle, Loader2, Save, TriangleAlert, Send, Clock } from 'lucide-react';
+import { AlertTriangle, Loader2, Save, Send, Clock } from 'lucide-react';
 
 // The accounts list is stored as an array but edited as one comma-separated
 // line; the API accepts either and hands back the normalised array on save.
@@ -28,6 +28,7 @@ export default function SalesSettings() {
   const [dailyReport, setDailyReport] = useState(null);
   const [tallyOrders, setTallyOrders] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savingReport, setSavingReport] = useState(false);
   const [sendDay, setSendDay] = useState(yesterdayInput);
@@ -42,7 +43,9 @@ export default function SalesSettings() {
       setTallyOrders(data.data?.tallyOrders || {});
       const dr = data.data?.dailyReport || {};
       setDailyReport({ ...dr, time: timeText(dr) });
+      setLoadError('');
     } catch (err) {
+      setLoadError(apiError(err));
       toast.error(apiError(err));
     } finally {
       setLoading(false);
@@ -132,9 +135,9 @@ export default function SalesSettings() {
 
   if (loading) {
     return (
-      <div>
-        <PageHeader title="Sales Order Settings" description="How confirmed orders reach accounts" />
-        <Card className="p-4 space-y-4">
+      <div className="max-w-3xl">
+        <PageHeader title="Sales Order Settings" />
+        <Card className="p-6 space-y-4">
           <Skeleton className="h-5 w-48" />
           <Skeleton className="h-10 w-full" />
           <Skeleton className="h-5 w-64" />
@@ -146,28 +149,26 @@ export default function SalesSettings() {
 
   if (!salesOrder) {
     return (
-      <div>
-        <PageHeader title="Sales Order Settings" description="How confirmed orders reach accounts" />
-        <Card>
-          <EmptyState
-            icon={TriangleAlert}
-            title="Settings could not be loaded"
-            description="The settings could not be fetched just now. Check your connection and try again."
-          >
-            <Button variant="outline" onClick={fetchSettings}>Try again</Button>
-          </EmptyState>
-        </Card>
+      <div className="max-w-3xl">
+        <PageHeader title="Sales Order Settings" />
+        <LoadError
+          what="the settings"
+          error={loadError || 'The settings could not be fetched just now. Check your connection and try again.'}
+          onRetry={fetchSettings}
+        />
       </div>
     );
   }
 
   return (
-    <div className="max-w-2xl">
-      <PageHeader title="Sales Order Settings" description="How confirmed orders reach accounts" />
+    <div className="max-w-3xl">
+      <PageHeader title="Sales Order Settings" />
 
-      <Card>
+      {/* Accounts notification, GST and the revenue target are one save on the
+          server (the salesOrder section), so they share one card and one button. */}
+      <Card className="overflow-hidden">
         <CardHeader>
-          <CardTitle className="text-base">Accounts notification</CardTitle>
+          <CardTitle className="text-base font-semibold">Accounts notification</CardTitle>
           <CardDescription>
             Accounts can be sent the order PDF automatically the moment an exec confirms it, so invoicing never waits
             on someone remembering to forward it.
@@ -210,16 +211,10 @@ export default function SalesSettings() {
             </div>
           )}
 
-          <Button onClick={save} disabled={saving}>
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {saving ? 'Saving…' : 'Save settings'}
-          </Button>
         </CardContent>
-      </Card>
 
-      <Card className="mt-4">
-        <CardHeader>
-          <CardTitle className="text-base">GST on sales orders</CardTitle>
+        <CardHeader className="border-t pt-6">
+          <CardTitle className="text-base font-semibold">GST on sales orders</CardTitle>
           <CardDescription>
             What a new order line starts with when the customer is a plain Tally ledger. An appointed customer&rsquo;s
             frozen rate list carries its own GST rate per item and its own basis, and those always win.
@@ -253,16 +248,10 @@ export default function SalesSettings() {
               </p>
             </div>
           </div>
-          <Button onClick={save} disabled={saving}>
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-            {saving ? 'Saving…' : 'Save settings'}
-          </Button>
         </CardContent>
-      </Card>
 
-      <Card className="mt-4">
-        <CardHeader>
-          <CardTitle className="text-base">Daily report — revenue target</CardTitle>
+        <CardHeader className="border-t pt-6">
+          <CardTitle className="text-base font-semibold">Daily report — revenue target</CardTitle>
           <CardDescription>
             The morning Day End Report email shows the month-to-date invoiced revenue from Tally with an on-track /
             behind verdict against this monthly target, pro-rated to the day of the month. Leave it at 0 for no verdict.
@@ -285,11 +274,15 @@ export default function SalesSettings() {
               register&rsquo;s Basic Value column), whether or not the invoice names a CRM order.
             </p>
           </div>
+        </CardContent>
+
+        <div className="flex flex-wrap items-center gap-3 border-t bg-muted/30 px-6 py-4">
           <Button onClick={save} disabled={saving}>
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
             {saving ? 'Saving…' : 'Save settings'}
           </Button>
-        </CardContent>
+          <p className="text-xs text-muted-foreground">Saves the accounts notification, GST defaults and revenue target together.</p>
+        </div>
       </Card>
 
       {tallyOrders && <TallyOrdersSettings initial={tallyOrders} />}
@@ -297,8 +290,8 @@ export default function SalesSettings() {
       {dailyReport && (
         <Card className="mt-4">
           <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Clock className="h-4 w-4 text-primary" /> Daily report — schedule &amp; send
+            <CardTitle className="text-base font-semibold flex items-center gap-2">
+              <Clock className="h-4 w-4 text-muted-foreground" /> Daily report — schedule &amp; send
             </CardTitle>
             <CardDescription>
               Each morning at this time (IST) these addresses get the previous day&rsquo;s Day End Report: sales,

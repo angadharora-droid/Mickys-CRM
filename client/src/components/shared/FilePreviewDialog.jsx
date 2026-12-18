@@ -22,14 +22,21 @@ export default function FilePreviewDialog({ file, onOpenChange }) {
         <DialogHeader className="px-5 pt-5">
           <DialogTitle className="truncate pr-8">{file?.name || 'Preview'}</DialogTitle>
           {file?.url && (
-            <a
-              href={file.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex w-fit items-center gap-1 text-xs text-primary hover:underline"
-            >
-              <ExternalLink className="h-3.5 w-3.5" /> Open in new tab
-            </a>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <Button asChild size="sm">
+                <a href={file.url} download={file.name}>
+                  <Download className="h-4 w-4" /> Download
+                </a>
+              </Button>
+              <a
+                href={file.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex w-fit items-center gap-1 text-xs text-primary hover:underline"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Open in new tab
+              </a>
+            </div>
           )}
         </DialogHeader>
 

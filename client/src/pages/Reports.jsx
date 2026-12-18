@@ -5,6 +5,8 @@ import { useAuth } from '@/context/AuthContext';
 import { cn, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
+import StatTile from '@/components/shared/StatTile';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,7 +19,7 @@ import {
 import {
   Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
-import { Download, FileSpreadsheet, Loader2, CalendarRange } from 'lucide-react';
+import { Download, FileSpreadsheet, Loader2 } from 'lucide-react';
 
 const ALL_EXECS = '__all__';
 const PREVIEW_CAP = 300;
@@ -73,12 +75,13 @@ const STATUS_TONES = {
   Failed: 'bg-destructive/10 text-destructive',
 };
 
-const CHIP_TONES = {
-  default: 'bg-card',
-  sky: 'bg-sky-50 dark:bg-sky-950/40',
-  amber: 'bg-amber-50 dark:bg-amber-950/40',
-  red: 'bg-red-50 dark:bg-red-950/40',
-  green: 'bg-emerald-50 dark:bg-emerald-950/40',
+/** The headline numbers' tones (as the server and summarize() name them) → the stat tile's tones. */
+const TILE_TONES = {
+  default: 'muted',
+  sky: 'info',
+  amber: 'warning',
+  red: 'destructive',
+  green: 'success',
 };
 
 /** Headline numbers per report, computed from the full (uncapped) row set. */
@@ -210,6 +213,7 @@ export default function Reports() {
   const [execs, setExecs] = useState([]);
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [downloading, setDownloading] = useState('');
 
   // Report catalog (types + labels) — the single source of truth is the server.
@@ -242,10 +246,12 @@ export default function Reports() {
     try {
       const { data } = await api.get(`/reports/${type}`, { params: query });
       setReport(data.data);
+      setLoadError('');
     } catch (err) {
-      // Never leave the previous report's rows on screen under the new title.
+      // Never leave the previous report's rows on screen under the new title —
+      // and say it failed, rather than "no records".
       setReport(null);
-      toast.error(apiError(err));
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -314,114 +320,100 @@ export default function Reports() {
 
   return (
     <div className="space-y-6">
-      <PageHeader
-        title="Reports"
-        description="Build, preview and export CRM reports to Excel"
-      >
-        <Button variant="outline" onClick={downloadAll} disabled={Boolean(downloading) || !from || !to}>
-          {downloading === 'all' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
-          Download all (Excel)
-        </Button>
-      </PageHeader>
+      <PageHeader title="Reports" />
 
-      {/* Filters */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <CalendarRange className="h-4 w-4 text-muted-foreground" /> Report &amp; Period
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
-            <div className="space-y-1.5">
-              <Label>Report</Label>
-              <Select value={type} onValueChange={setType}>
-                <SelectTrigger><SelectValue placeholder="Select a report" /></SelectTrigger>
-                <SelectContent>
-                  {(catalog.length ? catalog : [{ type: 'visits', label: 'Visit Report' }]).map((c) => (
-                    <SelectItem key={c.type} value={c.type}>{c.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Period</Label>
-              <Select value={preset} onValueChange={applyPreset}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {PRESETS.map((p) => (
-                    <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label>From</Label>
-              <Input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>To</Label>
-              <Input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
-            </div>
-            {isAdmin && (
-              <div className="space-y-1.5">
-                <Label>Executive</Label>
-                <Select value={execId} onValueChange={setExecId}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={ALL_EXECS}>All executives</SelectItem>
-                    {execs.map((e) => (
-                      <SelectItem key={e._id} value={e._id}>{e.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
+      {/* First row: which report, the period, whose — and the downloads. */}
+      <div className="workspace-toolbar">
+        <div className={cn('grid w-full gap-3 sm:grid-cols-2', isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
+          <div className="space-y-1.5">
+            <Label htmlFor="report-type">Report</Label>
+            <Select value={type} onValueChange={setType}>
+              <SelectTrigger id="report-type"><SelectValue placeholder="Select a report" /></SelectTrigger>
+              <SelectContent>
+                {(catalog.length ? catalog : [{ type: 'visits', label: 'Visit Report' }]).map((c) => (
+                  <SelectItem key={c.type} value={c.type}>{c.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-          {active?.description && (
-            <p className="mt-3 text-xs text-muted-foreground">{active.description}</p>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Headline numbers for the selected report & period */}
-      {chips.length > 0 && (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {chips.map((chip) => (
-            <div
-              key={chip.label}
-              className={cn('rounded-xl border px-3 py-2.5', CHIP_TONES[chip.tone] || CHIP_TONES.default)}
-            >
-              <p className="text-xl font-bold leading-tight tabular-nums">{chip.value}</p>
-              <p className="mt-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                {chip.label}
-              </p>
+          <div className="space-y-1.5">
+            <Label htmlFor="report-period">Period</Label>
+            <Select value={preset} onValueChange={applyPreset}>
+              <SelectTrigger id="report-period"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {PRESETS.map((p) => (
+                  <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="report-from">From</Label>
+            <Input id="report-from" type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="report-to">To</Label>
+            <Input id="report-to" type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} />
+          </div>
+          {isAdmin && (
+            <div className="space-y-1.5">
+              <Label htmlFor="report-exec">Executive</Label>
+              <Select value={execId} onValueChange={setExecId}>
+                <SelectTrigger id="report-exec"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_EXECS}>All executives</SelectItem>
+                  {execs.map((e) => (
+                    <SelectItem key={e._id} value={e._id}>{e.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
+          )}
+        </div>
+        <p className="min-w-[16rem] flex-1 text-xs text-muted-foreground">{active?.description || ''}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={downloadAll} disabled={Boolean(downloading) || !from || !to}>
+            {downloading === 'all' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileSpreadsheet className="h-4 w-4" />}
+            Download all (Excel)
+          </Button>
+          <Button onClick={downloadReport} disabled={Boolean(downloading) || loading || !from || !to}>
+            {downloading === 'one' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Download Excel
+          </Button>
+        </div>
+      </div>
+
+      {/* Headline numbers for the selected report & period — four a row at most */}
+      {loading ? (
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
+          {[0, 1, 2, 3].map((i) => <StatTile key={i} label="" value="" loading />)}
+        </div>
+      ) : chips.length > 0 && (
+        // Five or six figures sit three a row (3 + 2, 3 + 3) rather than leave one alone on a second row.
+        <div className={cn('grid grid-cols-2 gap-4 md:grid-cols-3', chips.length === 5 || chips.length === 6 ? 'xl:grid-cols-3' : 'xl:grid-cols-4')}>
+          {chips.map((chip) => (
+            <StatTile key={chip.label} label={chip.label} value={chip.value} tone={TILE_TONES[chip.tone] || 'muted'} />
           ))}
         </div>
       )}
 
-      {/* Preview + export */}
+      {/* Preview */}
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="text-base flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-2">
-              {active?.label || 'Report'}
-              {current && (
-                <Badge variant="secondary">
-                  {current.meta.count} record{current.meta.count === 1 ? '' : 's'}
-                </Badge>
-              )}
-            </span>
-            <Button size="sm" onClick={downloadReport} disabled={Boolean(downloading) || loading || !from || !to}>
-              {downloading === 'one' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-              Download Excel
-            </Button>
+          <CardTitle className="text-base font-semibold flex flex-wrap items-center gap-2">
+            {active?.label || 'Report'}
+            {current && (
+              <Badge variant="secondary">
+                {current.meta.count} record{current.meta.count === 1 ? '' : 's'}
+              </Badge>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           {loading ? (
             <TableSkeleton rows={6} />
+          ) : loadError ? (
+            <LoadError bare what="this report" error={loadError} onRetry={load} />
           ) : !rows.length ? (
             <EmptyState
               icon={FileSpreadsheet}

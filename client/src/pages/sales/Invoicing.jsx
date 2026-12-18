@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import useAutoRefresh from '@/lib/useAutoRefresh';
@@ -8,6 +8,7 @@ import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import StatCard from '@/components/shared/StatCard';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import Pagination from '@/components/shared/Pagination';
 import OrderStatusBadge from '@/components/sales/OrderStatusBadge';
@@ -17,7 +18,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Search, Banknote, FileCheck2, FileQuestion, RefreshCw, AlertTriangle, Clock, Eye, FileSpreadsheet } from 'lucide-react';
+import { Search, Banknote, FileCheck2, FileQuestion, RefreshCw, AlertTriangle, Clock, Eye } from 'lucide-react';
 
 const paymentText = (p) => {
   if (!p?.mode) return 'Not recorded';
@@ -40,6 +41,7 @@ export default function Invoicing() {
   const [orders, setOrders] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [detail, setDetail] = useState(null);
 
   const fetchQueue = useCallback(async ({ silent = false } = {}) => {
@@ -50,8 +52,12 @@ export default function Invoicing() {
       const { data } = await api.get('/invoicing/queue', { params });
       setOrders(data.data);
       setMeta(data.meta);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -80,89 +86,100 @@ export default function Invoicing() {
   // A push that carried no invoices, or one from a TDL copy older than the
   // current template, both mean the Tally machine needs the new file.
   const tdlStale = lastSync && (lastSync.invoiceCount === 0 || lastSync.tdlCurrent === false);
+  const tdlText = !lastSync
+    ? 'No sync yet'
+    : lastSync.tdlCurrent === false
+      ? `Tally is running TDL ${lastSync.tdlVersion ? `v${lastSync.tdlVersion}` : 'older than v4'} — current is v${lastSync.tdlLatest}. Re-download, replace, restart Tally.`
+      : lastSync.invoiceCount === 0
+        ? 'Carried no invoices — the Tally machine is on the old TDL'
+        : `TDL v${lastSync.tdlVersion} · ${lastSync.invoiceCount} invoice${lastSync.invoiceCount === 1 ? '' : 's'} carried · ${lastSync.invoicesMatched} matched · basic value on ${lastSync.invoicesWithBasic}`;
 
   return (
     <div>
-      <PageHeader
-        title="Invoicing"
-        description="Confirmed orders waiting for their Tally invoice. The Tally push moves them to Invoiced and on to dispatch — nothing to do here."
-      >
-        <Button variant="outline" onClick={fetchQueue}>
+      <PageHeader title="Invoicing" />
+
+      {/* The first row: which orders, finding one, and a manual refresh. */}
+      <div className="workspace-toolbar mb-4">
+        <Tabs value={stage} onValueChange={(v) => { setStage(v); setPage(1); }}>
+          <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="awaiting">Awaiting invoice{counts.awaiting != null ? ` (${counts.awaiting})` : ''}</TabsTrigger>
+            <TabsTrigger value="invoiced">Invoiced{counts.invoiced != null ? ` (${counts.invoiced})` : ''}</TabsTrigger>
+            <TabsTrigger value="open">Not yet confirmed{counts.open != null ? ` (${counts.open})` : ''}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search order, customer, invoice or UTR"
+            placeholder="Order, customer, invoice or UTR…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
+        </div>
+        <Button variant="outline" onClick={() => fetchQueue()}>
           <RefreshCw className="h-4 w-4" /> Refresh
         </Button>
-        <Button asChild variant="outline">
-          <Link to="/sales/register"><FileSpreadsheet className="h-4 w-4" /> Sales register</Link>
-        </Button>
-      </PageHeader>
+      </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4 mb-4">
+      <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard
           title="Awaiting invoice"
           value={counts.awaiting ?? '—'}
           hint="Confirmed by sales — key the invoice in Tally with the order number on it"
           icon={Clock}
           tone={counts.awaiting > 0 ? 'warning' : 'success'}
+          onClick={() => { setStage('awaiting'); setPage(1); }}
         />
-        <StatCard title="Invoiced" value={counts.invoiced ?? '—'} hint="Matched from Tally and passed to dispatch" icon={FileCheck2} tone="success" />
-        <Link
+        <StatCard
+          title="Invoiced"
+          value={counts.invoiced ?? '—'}
+          hint="Matched from Tally and passed to dispatch"
+          icon={FileCheck2}
+          tone="success"
+          onClick={() => { setStage('invoiced'); setPage(1); }}
+        />
+        <StatCard
+          title="Without order number"
+          value={meta ? unmatched : '—'}
+          hint={
+            unmatched > 0
+              ? `Tally invoices from the last ${windowDays} days naming no CRM order. For a CRM order, add the SO number to the voucher in Tally — the next push matches it.`
+              : `Every Tally invoice in the last ${windowDays} days names a CRM order`
+          }
+          icon={FileQuestion}
+          tone={unmatched > 0 ? 'warning' : 'success'}
           to="/sales/register?unmatched=true"
-          className="block rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          title="Open these invoices in the sales register"
-        >
-          <StatCard
-            title="Without order number"
-            value={meta ? unmatched : '—'}
-            hint={
-              unmatched > 0
-                ? `Tally invoices from the last ${windowDays} days naming no CRM order. For a CRM order, add the SO number to the voucher in Tally — the next push matches it.`
-                : `Every Tally invoice in the last ${windowDays} days names a CRM order`
-            }
-            icon={FileQuestion}
-            tone={unmatched > 0 ? 'warning' : 'success'}
-          />
-        </Link>
+        />
         <StatCard
           title="Last Tally push"
           value={lastSync ? formatDateTime(lastSync.at).replace(/,? \d{4}/, '') : '—'}
-          hint={
-            !lastSync
-              ? 'No sync yet'
-              : lastSync.tdlCurrent === false
-                ? `Tally is running TDL ${lastSync.tdlVersion ? `v${lastSync.tdlVersion}` : 'older than v4'} — current is v${lastSync.tdlLatest}. Re-download, replace, restart Tally.`
-                : lastSync.invoiceCount === 0
-                  ? 'Carried no invoices — the Tally machine is on the old TDL'
-                  : `TDL v${lastSync.tdlVersion} · ${lastSync.invoiceCount} invoice${lastSync.invoiceCount === 1 ? '' : 's'} carried · ${lastSync.invoicesMatched} matched · basic value on ${lastSync.invoicesWithBasic}`
-          }
+          hint={tdlText}
           icon={tdlStale ? AlertTriangle : Banknote}
           tone={tdlStale ? 'danger' : 'primary'}
         />
       </div>
 
-      <Card className="p-4 mb-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <Tabs value={stage} onValueChange={(v) => { setStage(v); setPage(1); }}>
-            <TabsList className="flex-wrap h-auto">
-              <TabsTrigger value="awaiting">Awaiting invoice{counts.awaiting != null ? ` (${counts.awaiting})` : ''}</TabsTrigger>
-              <TabsTrigger value="invoiced">Invoiced{counts.invoiced != null ? ` (${counts.invoiced})` : ''}</TabsTrigger>
-              <TabsTrigger value="open">Not yet confirmed{counts.open != null ? ` (${counts.open})` : ''}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <div className="relative md:w-72">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Order, customer, invoice or UTR…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          </div>
+      {/* The tile can only show the start of this; the fix has to be readable. */}
+      {tdlStale && (
+        <div role="status" className="mb-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{tdlText}</span>
         </div>
-      </Card>
+      )}
 
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton rows={6} />
+        ) : error ? (
+          <LoadError bare what="the invoicing queue" error={error} onRetry={() => fetchQueue()} />
         ) : orders.length === 0 ? (
           <EmptyState
-            icon={Banknote}
-            title={stage === 'awaiting' ? 'Nothing waiting for an invoice' : 'No orders here'}
+            icon={search ? Search : Banknote}
+            title={stage === 'awaiting' && !search ? 'Nothing waiting for an invoice' : 'No orders here'}
             description={
-              stage === 'awaiting'
+              stage === 'awaiting' && !search
                 ? 'Every confirmed order has been invoiced. New confirmations appear here the moment sales confirm them.'
                 : 'Try another tab or search.'
             }
@@ -216,6 +233,7 @@ export default function Invoicing() {
                           <>
                             <p className="text-sm">{formatDateTime(o.confirmedAt)}</p>
                             <p className={cn('text-xs', waiting > 2 ? 'text-red-600 font-medium' : 'text-muted-foreground')}>
+                              {waiting > 2 && <AlertTriangle className="mr-1 inline h-3 w-3 align-[-2px]" aria-hidden="true" />}
                               waiting {waiting} day{waiting === 1 ? '' : 's'} for the Tally invoice
                             </p>
                           </>
@@ -237,8 +255,8 @@ export default function Invoicing() {
       </Card>
 
       <Card className="mt-4">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base">How an order gets invoiced</CardTitle>
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base font-semibold">How an order gets invoiced</CardTitle>
           <CardDescription>Everything happens in Tally. The CRM only recognises the invoice and moves the order along.</CardDescription>
         </CardHeader>
         <CardContent>

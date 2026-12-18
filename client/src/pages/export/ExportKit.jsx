@@ -17,22 +17,22 @@ export default function ExportKit() {
   const isAdmin = user?.role === ROLES.ADMIN;
   const [tab, setTab] = useState('destinations');
 
+  // The switch between the two lists heads each tab's first row, beside that
+  // tab's own actions.
+  const tabs = (
+    <Tabs value={tab} onValueChange={setTab}>
+      <TabsList aria-label="Export settings">
+        <TabsTrigger value="destinations">Destinations</TabsTrigger>
+        <TabsTrigger value="fx">Exchange Rates</TabsTrigger>
+      </TabsList>
+    </Tabs>
+  );
+
   return (
     <div>
-      <PageHeader
-        title="Export Settings"
-        description="Destinations, container costs and exchange rates used by export-kit leads"
-      />
-
-      <Tabs value={tab} onValueChange={setTab} className="mb-4">
-        <TabsList>
-          <TabsTrigger value="destinations">Destinations</TabsTrigger>
-          <TabsTrigger value="fx">Exchange Rates</TabsTrigger>
-        </TabsList>
-      </Tabs>
-
-      {tab === 'destinations' && <Destinations isAdmin={isAdmin} />}
-      {tab === 'fx' && <ExchangeRates isAdmin={isAdmin} />}
+      <PageHeader title="Export Settings" />
+      {tab === 'destinations' && <Destinations isAdmin={isAdmin} tabs={tabs} />}
+      {tab === 'fx' && <ExchangeRates isAdmin={isAdmin} tabs={tabs} />}
     </div>
   );
 }

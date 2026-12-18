@@ -8,7 +8,9 @@ import { ROLES, DEFAULT_KIT_TERMS } from '@/lib/constants';
 import { formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
+import { BackLink } from '@/components/plant/PlantBits';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -66,7 +68,7 @@ const validity = (validUntil) => {
       sub: on,
       title: `Rates expired on ${on}`,
       cls: 'bg-red-100 text-red-800 hover:bg-red-100 dark:bg-red-950 dark:text-red-300',
-      row: 'bg-red-50/70 dark:bg-red-950/30',
+      row: 'bg-red-50/40 dark:bg-red-950/20',
     };
   }
   if (days <= EXPIRING_SOON_DAYS) {
@@ -77,7 +79,7 @@ const validity = (validUntil) => {
       sub: on,
       title: `Rates valid up to and including ${on}`,
       cls: 'bg-amber-100 text-amber-800 hover:bg-amber-100 dark:bg-amber-950 dark:text-amber-300',
-      row: 'bg-amber-50/70 dark:bg-amber-950/30',
+      row: 'bg-amber-50/40 dark:bg-amber-950/20',
     };
   }
   return {
@@ -113,12 +115,24 @@ export function SalesCustomerForm() {
   const [validUntil, setValidUntil] = useState('');
   const [frozenAt, setFrozenAt] = useState(null);
   const [loading, setLoading] = useState(Boolean(id || leadId));
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
 
   const setField = (key, value, upper = true) =>
     setForm((f) => ({ ...f, [key]: upper ? caps(value) : value }));
 
+  // A customer or lead that failed to load must never open as a blank form —
+  // saving that would freeze empty details over the real ones.
+  const failLoad = (err) => {
+    setLoadError(apiError(err));
+    toast.error(apiError(err));
+  };
+
   useEffect(() => {
+    if (!id && !leadId) return;
+    setLoading(true);
+    setLoadError('');
     if (id) {
       api.get(`/sales-customers/${id}`)
         .then(({ data }) => {
@@ -134,7 +148,7 @@ export function SalesCustomerForm() {
           setValidUntil(c.validUntil ? istDateKey(c.validUntil) : '');
           setFrozenAt(c.frozenAt);
         })
-        .catch((err) => toast.error(apiError(err)))
+        .catch(failLoad)
         .finally(() => setLoading(false));
     } else if (leadId) {
       api.get(`/leads/${leadId}`)
@@ -174,10 +188,11 @@ export function SalesCustomerForm() {
               lead.customTerms?.termsAndConditions || (DEFAULT_KIT_TERMS[lead.kitType] || []).join('\n'),
           });
         })
-        .catch((err) => toast.error(apiError(err)))
+        .catch(failLoad)
         .finally(() => setLoading(false));
     }
-  }, [id, leadId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, leadId, reload]);
 
   const setItem = (idx, patch) => setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
 
@@ -219,7 +234,8 @@ export function SalesCustomerForm() {
   if (!id && !leadId) {
     return (
       <div>
-        <PageHeader title="Appoint as customer" description="Customers are appointed only from delivered leads" />
+        <BackLink to="/sales/customers">Customers</BackLink>
+        <PageHeader showTitle title="Appoint as customer" description="Customers are appointed only from delivered leads" />
         <Card>
           <EmptyState
             icon={UserCheck}
@@ -231,11 +247,29 @@ export function SalesCustomerForm() {
     );
   }
 
-  if (loading) return <Card><TableSkeleton rows={8} /></Card>;
+  if (loading || loadError) {
+    return (
+      <div>
+        <BackLink to="/sales/customers">Customers</BackLink>
+        <PageHeader showTitle title={id ? 'Edit customer' : 'Appoint as customer'} />
+        {loadError ? (
+          <LoadError
+            what={id ? 'this customer' : 'the lead'}
+            error={loadError}
+            onRetry={() => setReload((n) => n + 1)}
+          />
+        ) : (
+          <Card><TableSkeleton rows={8} /></Card>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
+      <BackLink to="/sales/customers">Customers</BackLink>
       <PageHeader
+        showTitle
         title={id ? 'Edit customer' : 'Appoint as customer'}
         description={
           id
@@ -251,6 +285,7 @@ export function SalesCustomerForm() {
       </PageHeader>
 
       <Card className="p-4 mb-4">
+        <h2 className="mb-3 text-base font-semibold">Company details</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="sm:col-span-2">
             <p className="text-sm font-medium mb-1.5">Company name *</p>
@@ -282,7 +317,7 @@ export function SalesCustomerForm() {
 
       <Card>
         <div className="flex items-center justify-between px-4 pt-4">
-          <p className="font-medium">Frozen rate list</p>
+          <h2 className="text-base font-semibold">Frozen rate list</h2>
           <Button
             variant="outline"
             size="sm"
@@ -386,7 +421,7 @@ export function SalesCustomerForm() {
       </Card>
 
       <Card className="p-4 mt-4">
-        <p className="font-medium mb-3">Frozen terms &amp; conditions</p>
+        <h2 className="mb-3 text-base font-semibold">Frozen terms &amp; conditions</h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <p className="text-sm font-medium mb-1.5">Payment terms</p>
@@ -426,17 +461,19 @@ export default function SalesCustomers() {
   const navigate = useNavigate();
 
   const [customers, setCustomers] = useState(null);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [linksOpen, setLinksOpen] = useState(false);
 
   const fetchCustomers = useCallback(({ silent = false } = {}) => {
     api.get('/sales-customers', { params: search ? { search } : {} })
-      .then(({ data }) => setCustomers(data.data))
+      .then(({ data }) => { setCustomers(data.data); setError(''); })
       .catch((err) => {
         // A failed background refresh keeps the list on screen.
         if (silent) return;
         toast.error(apiError(err));
-        setCustomers([]);
+        // A failed load is shown as one, never as "no customers yet".
+        setError(apiError(err));
       });
   }, [search]);
 
@@ -467,27 +504,29 @@ export default function SalesCustomers() {
 
   return (
     <div>
-      <PageHeader title="Customers" description="Appointed from delivered leads with frozen rate lists — orders use only these items and rates">
-        {isAdmin && (
-          <Button variant="outline" onClick={() => setLinksOpen(true)}>
-            <Link2 className="h-4 w-4" /> Link to Tally
-          </Button>
-        )}
-      </PageHeader>
+      <PageHeader title="Customers" />
       <CustomerLinksDialog open={linksOpen} onOpenChange={setLinksOpen} onSaved={fetchCustomers} />
 
-      <Card className="p-4 mb-4">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+      {/* The first row: finding a customer, the rate lists that need re-freezing, and linking to Tally. */}
+      <div className="workspace-toolbar mb-4">
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
+            type="search"
+            aria-label="Search company, GSTIN or mobile"
             placeholder="Search company, GSTIN or mobile…"
             className="pl-9"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        {isAdmin && (
+          <Button variant="outline" onClick={() => setLinksOpen(true)}>
+            <Link2 className="h-4 w-4" /> Link to Tally
+          </Button>
+        )}
         {(expired > 0 || soon > 0 || unset > 0) && (
-          <div className="flex flex-wrap items-center gap-2 mt-3">
+          <div className="flex basis-full flex-wrap items-center gap-2">
             {expired > 0 && (
               <Badge className="bg-red-100 text-red-800 hover:bg-red-100 dark:bg-red-950 dark:text-red-300">
                 <CalendarX className="h-3 w-3 mr-1" />
@@ -509,21 +548,25 @@ export default function SalesCustomers() {
             <p className="text-xs text-muted-foreground">Open a customer to re-freeze the rates with a new validity.</p>
           </div>
         )}
-      </Card>
+      </div>
 
-      <Card>
-        {customers === null ? (
+      <Card className="overflow-hidden">
+        {error ? (
+          <LoadError bare what="the customers" error={error} onRetry={() => { setError(''); fetchCustomers(); }} />
+        ) : customers === null ? (
           <TableSkeleton rows={8} />
         ) : customers.length === 0 ? (
           <EmptyState
-            icon={UserCheck}
+            icon={search ? Search : UserCheck}
             title={search ? 'No matching customers' : 'No appointed customers yet'}
             description={
               search
                 ? 'Try a different search.'
                 : 'Open a delivered lead in the CRM and use "Appoint as Customer" to freeze their kit rates.'
             }
-          />
+          >
+            {search && <Button variant="outline" onClick={() => setSearch('')}>Clear search</Button>}
+          </EmptyState>
         ) : (
           <Table>
             <TableHeader>

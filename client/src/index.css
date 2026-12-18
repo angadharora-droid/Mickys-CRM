@@ -152,6 +152,10 @@
   .mb-safe-nav {
     margin-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
   }
+  /* A sticky action bar that sits just above the mobile bottom nav */
+  .bottom-safe-nav {
+    bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+  }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
@@ -165,5 +169,49 @@
   body {
     overflow: visible !important;
     height: auto !important;
+  }
+}
+
+/*
+ * Plant (PMS) section — laid out after the CP Leads CRM the owner likes: a
+ * light rail with the current page as a white card, no visible page titles
+ * (the page name sits in the top bar), actions in the first toolbar row, one
+ * stat tile for every figure. Since 2026-12-10 the whole site wears it: the
+ * Leads CRM and Sales Orders shells carry .app-shell.
+ */
+.plant-shell,
+.app-shell {
+  --sidebar: 38 42% 94%;
+  --sidebar-foreground: 358 38% 20%;
+  --sidebar-muted: 24 12% 40%;
+  --sidebar-active: 0 0% 100%;
+  --sidebar-border: 34 26% 85%;
+  --success: 142 62% 34%;
+  --warning: 35 92% 40%;
+  --info: 217 85% 50%;
+}
+.dark .plant-shell,
+.dark .app-shell {
+  --sidebar: 22 16% 10%;
+  --sidebar-foreground: 38 40% 90%;
+  --sidebar-muted: 30 12% 62%;
+  --sidebar-active: 22 14% 17%;
+  --sidebar-border: 22 12% 18%;
+  --success: 142 52% 52%;
+  --warning: 35 90% 58%;
+  --info: 217 85% 66%;
+}
+@layer components {
+  /* The first row of a page: search, filters, counts and the page's actions. */
+  .workspace-toolbar {
+    @apply flex flex-wrap items-center gap-3 rounded-xl border bg-card p-4 shadow-card;
+  }
+  /* Small uppercase label above a group of fields or a section. */
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-wider text-muted-foreground;
+  }
+  /* Cards that act as links or buttons. */
+  .surface-interactive {
+    @apply cursor-pointer transition-[border-color,box-shadow,background-color,transform] duration-150 hover:border-primary/40 hover:shadow-lifted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-[0.995];
   }
 }

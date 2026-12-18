@@ -7,6 +7,7 @@ import { formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -67,6 +68,7 @@ const dateLabel = (d) =>
 function DailyView() {
   const [data, setData] = useState(null); // { date, dates, items }
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
 
   const fetchDaily = useCallback(async (date, { silent = false } = {}) => {
@@ -74,8 +76,12 @@ function DailyView() {
     try {
       const res = await api.get('/stock/daily', { params: date ? { date } : {} });
       setData(res.data.data);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -86,6 +92,9 @@ function DailyView() {
   useAutoRefresh((opts) => fetchDaily(data?.date, opts));
 
   if (loading && !data) return <Card><TableSkeleton rows={10} /></Card>;
+
+  // A failed first load is not "no history yet".
+  if (error && !data) return <LoadError what="the day-wise stock" error={error} onRetry={() => fetchDaily()} />;
 
   if (!data?.date) {
     return (
@@ -111,25 +120,25 @@ function DailyView() {
 
   return (
     <>
-      <Card className="p-4 mb-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Select value={data.date} onValueChange={(v) => fetchDaily(v)}>
-            <SelectTrigger><SelectValue placeholder="Date" /></SelectTrigger>
-            <SelectContent>
-              {data.dates.map((d) => <SelectItem key={d} value={d}>{dateLabel(d)}</SelectItem>)}
-            </SelectContent>
-          </Select>
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search items or codes…"
-              className="pl-9"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
+      <div className="workspace-toolbar mb-4">
+        <Select value={data.date} onValueChange={(v) => fetchDaily(v)}>
+          <SelectTrigger className="w-full sm:w-64" aria-label="Day"><SelectValue placeholder="Date" /></SelectTrigger>
+          <SelectContent>
+            {data.dates.map((d) => <SelectItem key={d} value={d}>{dateLabel(d)}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search items or codes"
+            placeholder="Search items or codes…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
-      </Card>
+      </div>
 
       <Card>
         {loading ? (
@@ -198,16 +207,17 @@ function DailyView() {
 function LedgerView({ endpoint, icon, singular, plural, tallyGroup }) {
   const Icon = icon;
   const [ledgers, setLedgers] = useState(null);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
 
   const fetchLedgers = useCallback(({ silent = false } = {}) => {
     api.get(endpoint)
-      .then((res) => setLedgers(res.data.data))
+      .then((res) => { setLedgers(res.data.data); setError(''); })
       .catch((err) => {
         // A failed background refresh keeps the list on screen.
         if (silent) return;
         toast.error(apiError(err));
-        setLedgers([]);
+        setError(apiError(err));
       });
   }, [endpoint]);
 
@@ -215,6 +225,10 @@ function LedgerView({ endpoint, icon, singular, plural, tallyGroup }) {
   // New ledgers created in Tally arrive with its 10-minute push.
   useAutoRefresh(fetchLedgers);
 
+  // A failed load is not "none synced yet".
+  if (ledgers === null && error) {
+    return <LoadError what={`the ${plural}`} error={error} onRetry={() => { setError(''); fetchLedgers(); }} />;
+  }
   if (ledgers === null) return <Card><TableSkeleton rows={10} /></Card>;
 
   if (ledgers.length === 0) {
@@ -236,17 +250,22 @@ function LedgerView({ endpoint, icon, singular, plural, tallyGroup }) {
 
   return (
     <>
-      <Card className="p-4 mb-4">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+      <div className="workspace-toolbar mb-4">
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
+            type="search"
+            aria-label={`Search ${plural}`}
             placeholder={`Search ${plural}…`}
             className="pl-9"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-      </Card>
+        <p className="text-sm text-muted-foreground">
+          {ledgers.length.toLocaleString('en-IN')} {plural} in Tally
+        </p>
+      </div>
 
       <Card>
         {filtered.length === 0 ? (
@@ -389,6 +408,7 @@ export default function StockList() {
   const [codedCount, setCodedCount] = useState(null); // items carrying a product code
   const [codeFilter, setCodeFilter] = useState(ALL); // ALL | 'true' | 'false'
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
@@ -440,8 +460,12 @@ export default function StockList() {
       const { data } = await api.get('/stock', { params });
       setItems(data.data);
       setMeta(data.meta);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -478,84 +502,97 @@ export default function StockList() {
     }
   };
 
+  const filtered = Boolean(search) || group !== ALL || stockFilter !== ALL || codeFilter !== ALL;
+
   return (
     <div>
-      <PageHeader
-        title="Stock from Tally"
-        description={
-          lastSync
-            ? `Last synced ${formatDateTime(lastSync.at)} · ${lastSync.itemCount} items (${lastSync.source === 'push' ? 'Tally push' : 'manual upload'})` +
-              (codedCount != null ? ` · product codes on ${codedCount}` : '')
-            : 'Upload the Mickys Stock Export XML from Tally to bring your inventory in'
-        }
-      >
-        <input ref={fileRef} type="file" accept=".xml,text/xml,application/xml" className="hidden" onChange={handleUpload} />
-        <Button onClick={() => fileRef.current?.click()} disabled={uploading}>
-          {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-          {uploading ? 'Syncing…' : 'Upload Tally XML'}
-        </Button>
-      </PageHeader>
+      <PageHeader title="Stock from Tally" />
 
       <Tabs value={view} onValueChange={setView}>
-        <TabsList className="mb-4">
-          <TabsTrigger value="live">Live stock</TabsTrigger>
-          <TabsTrigger value="daily">Day-wise</TabsTrigger>
-          <TabsTrigger value="vendors">Vendors</TabsTrigger>
-          <TabsTrigger value="customers">Customers</TabsTrigger>
-        </TabsList>
+        {/* The first row: which list, when Tally last synced, and the upload. */}
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <TabsList>
+            <TabsTrigger value="live">Live stock</TabsTrigger>
+            <TabsTrigger value="daily">Day-wise</TabsTrigger>
+            <TabsTrigger value="vendors">Vendors</TabsTrigger>
+            <TabsTrigger value="customers">Customers</TabsTrigger>
+          </TabsList>
+          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+            {lastSync
+              ? `Last synced ${formatDateTime(lastSync.at)} · ${lastSync.itemCount} items (${lastSync.source === 'push' ? 'Tally push' : 'manual upload'})` +
+                (codedCount != null ? ` · product codes on ${codedCount}` : '')
+              : 'Upload the Mickys Stock Export XML from Tally to bring your inventory in'}
+          </p>
+          <input ref={fileRef} type="file" accept=".xml,text/xml,application/xml" className="hidden" onChange={handleUpload} />
+          <Button onClick={() => fileRef.current?.click()} disabled={uploading}>
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+            {uploading ? 'Syncing…' : 'Upload Tally XML'}
+          </Button>
+        </div>
 
-        <TabsContent value="live">
-          <Card className="p-4 mb-4">
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-              <div className="relative col-span-2">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search items or codes…"
-                  className="pl-9"
-                  value={search}
-                  onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-                />
-              </div>
-              <Select value={group} onValueChange={(v) => { setGroup(v); setPage(1); }}>
-                <SelectTrigger><SelectValue placeholder="Group" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All groups</SelectItem>
-                  {groups.map((g) => <SelectItem key={g} value={g}>{g}</SelectItem>)}
-                </SelectContent>
-              </Select>
-              <Select value={stockFilter} onValueChange={changeStockFilter}>
-                <SelectTrigger><SelectValue placeholder="Availability" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All items</SelectItem>
-                  <SelectItem value="in">In stock only</SelectItem>
-                  <SelectItem value="available">Available to sell</SelectItem>
-                  <SelectItem value="short">Short (oversold)</SelectItem>
-                </SelectContent>
-              </Select>
-              <Select value={codeFilter} onValueChange={(v) => { setCodeFilter(v); setPage(1); }}>
-                <SelectTrigger><SelectValue placeholder="Product code" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>Coded or not</SelectItem>
-                  <SelectItem value="true">With product code</SelectItem>
-                  <SelectItem value="false">Without product code</SelectItem>
-                </SelectContent>
-              </Select>
+        <TabsContent value="live" className="mt-0">
+          <div className="workspace-toolbar mb-4">
+            <div className="relative min-w-[14rem] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                type="search"
+                aria-label="Search items or codes"
+                placeholder="Search items or codes…"
+                className="pl-9"
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              />
             </div>
-          </Card>
+            <Select value={group} onValueChange={(v) => { setGroup(v); setPage(1); }}>
+              <SelectTrigger className="w-full sm:w-48" aria-label="Group"><SelectValue placeholder="Group" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All groups</SelectItem>
+                {groups.map((g) => <SelectItem key={g} value={g}>{g}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={stockFilter} onValueChange={changeStockFilter}>
+              <SelectTrigger className="w-full sm:w-44" aria-label="Availability"><SelectValue placeholder="Availability" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>All items</SelectItem>
+                <SelectItem value="in">In stock only</SelectItem>
+                <SelectItem value="available">Available to sell</SelectItem>
+                <SelectItem value="short">Short (oversold)</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={codeFilter} onValueChange={(v) => { setCodeFilter(v); setPage(1); }}>
+              <SelectTrigger className="w-full sm:w-48" aria-label="Product code"><SelectValue placeholder="Product code" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Coded or not</SelectItem>
+                <SelectItem value="true">With product code</SelectItem>
+                <SelectItem value="false">Without product code</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
 
-          <Card>
+          <Card className="overflow-hidden">
             {loading ? (
               <TableSkeleton rows={10} />
+            ) : error ? (
+              <LoadError bare what="the stock list" error={error} onRetry={() => fetchItems()} />
             ) : items.length === 0 ? (
               <EmptyState
-                icon={Boxes}
-                title={meta?.total === 0 && !search && group === ALL && stockFilter === ALL && codeFilter === ALL ? 'No stock data yet' : 'No matching items'}
+                icon={filtered ? Search : Boxes}
+                title={meta?.total === 0 && !filtered ? 'No stock data yet' : 'No matching items'}
                 description={
-                  meta?.total === 0 && !search && group === ALL && stockFilter === ALL && codeFilter === ALL
+                  meta?.total === 0 && !filtered
                     ? 'Export the report from Tally (Mickys Stock Export → Alt+E → XML) and upload the file here.'
                     : 'Try a different search or filter.'
                 }
-              />
+              >
+                {filtered && (
+                  <Button
+                    variant="outline"
+                    onClick={() => { setSearch(''); setGroup(ALL); setCodeFilter(ALL); changeStockFilter(ALL); }}
+                  >
+                    Clear filters
+                  </Button>
+                )}
+              </EmptyState>
             ) : (
               <>
                 <Table>
@@ -652,11 +689,11 @@ export default function StockList() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="daily">
+        <TabsContent value="daily" className="mt-0">
           <DailyView />
         </TabsContent>
 
-        <TabsContent value="vendors">
+        <TabsContent value="vendors" className="mt-0">
           <LedgerView
             endpoint="/stock/vendors"
             icon={Truck}
@@ -666,7 +703,7 @@ export default function StockList() {
           />
         </TabsContent>
 
-        <TabsContent value="customers">
+        <TabsContent value="customers" className="mt-0">
           <LedgerView
             endpoint="/stock/customers"
             icon={Users}

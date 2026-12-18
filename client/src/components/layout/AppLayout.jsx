@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { registerServiceWorker, syncPushSubscription } from '@/lib/push';
-import Sidebar from './Sidebar';
+import Sidebar, { leadsPageName } from './Sidebar';
 import Header from './Header';
 import MobileNav from './MobileNav';
 
 export default function AppLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { pathname } = useLocation();
 
   // Register the push service worker up front and re-attach any existing push
   // subscription to the account now signed in, so a shared device always
@@ -32,12 +33,12 @@ export default function AppLayout() {
   }, []);
 
   return (
-    <div className="flex h-[100dvh] overflow-hidden">
+    <div className="app-shell flex h-[100dvh] overflow-hidden">
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex flex-1 flex-col overflow-hidden">
-        <Header onMenuClick={() => setSidebarOpen(true)} />
+        <Header onMenuClick={() => setSidebarOpen(true)} title={leadsPageName(pathname)} />
         <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8 mb-safe-nav lg:mb-0">
+          <div className="mx-auto w-full max-w-[1600px] px-4 pb-8 pt-4 lg:px-6 mb-safe-nav lg:mb-0">
             <Outlet />
           </div>
         </main>

@@ -1,6 +1,6 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
-import { MODULES, hasModule, canUseSalesPages } from '@/lib/constants';
+import { MODULES, PLANT_MODULES, hasModule, hasAnyModule, canUseSalesPages } from '@/lib/constants';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /**
@@ -15,6 +15,7 @@ export const homeFor = (user) => {
   if (hasModule(user, MODULES.INVOICING)) return '/sales/invoicing';
   if (hasModule(user, MODULES.DISPATCH)) return '/sales/dispatch';
   if (hasModule(user, MODULES.CIF_RATES)) return '/cif-rates';
+  if (hasAnyModule(user, PLANT_MODULES)) return '/plant';
   return '/';
 };
 

@@ -8,13 +8,14 @@ import PageHeader from '@/components/shared/PageHeader';
 import StatusBadge from '@/components/shared/StatusBadge';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { ClipboardList, Download, FilterX, Loader2, Plus, Search } from 'lucide-react';
+import { ClipboardList, Download, FilterX, Loader2, Plus, Search, SearchX } from 'lucide-react';
 
 const ALL = '__all__';
 
@@ -100,6 +101,7 @@ export default function MyRecords() {
   const [records, setRecords] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState(ALL);
@@ -114,8 +116,10 @@ export default function MyRecords() {
       const { data } = await api.get('/leads', { params });
       setRecords(data.data);
       setMeta(data.meta);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      // Shown in place of the table — a failed load must never read as "no records".
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -166,69 +170,74 @@ export default function MyRecords() {
 
   return (
     <div>
-      <PageHeader
-        title="My Records"
-        description="View and manage all leads assigned to you"
-      >
-        <Button variant="outline" onClick={downloadReport} disabled={reportLoading}>
-          {reportLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-          Download Report
-        </Button>
-        <Button onClick={() => navigate('/leads/new')}>
-          <Plus className="h-4 w-4" /> New Lead
-        </Button>
-      </PageHeader>
+      <PageHeader title="My Records" />
 
-      <Card className="mb-4 p-4">
-        <div className="flex flex-col gap-3 sm:flex-row">
-          <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="pl-9"
-              placeholder="Search reference, client, contact or email"
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setPage(1);
-              }}
-            />
-          </div>
-          <Select
-            value={status}
-            onValueChange={(value) => {
-              setStatus(value);
+      {/* First row: find a record, narrow by status, and the page's actions. */}
+      <div className="workspace-toolbar mb-4">
+        <div className="relative min-w-[16rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search records"
+            className="pl-9"
+            placeholder="Search reference, client, contact or email"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value);
               setPage(1);
             }}
-          >
-            <SelectTrigger className="sm:w-52">
-              <SelectValue placeholder="Status" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All statuses</SelectItem>
-              {LEAD_STATUSES.map((item) => (
-                <SelectItem key={item} value={item}>{STATUS_LABELS[item]}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {hasFilters && (
-            <Button variant="ghost" onClick={clearFilters}>
-              <FilterX className="h-4 w-4" /> Clear
-            </Button>
-          )}
+          />
         </div>
-      </Card>
+        <Select
+          value={status}
+          onValueChange={(value) => {
+            setStatus(value);
+            setPage(1);
+          }}
+        >
+          <SelectTrigger className="w-full sm:w-52" aria-label="Status">
+            <SelectValue placeholder="Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All statuses</SelectItem>
+            {LEAD_STATUSES.map((item) => (
+              <SelectItem key={item} value={item}>{STATUS_LABELS[item]}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {hasFilters && (
+          <Button variant="ghost" onClick={clearFilters}>
+            <FilterX className="h-4 w-4" /> Clear
+          </Button>
+        )}
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          <Button variant="outline" onClick={downloadReport} disabled={reportLoading}>
+            {reportLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Download Report
+          </Button>
+          <Button onClick={() => navigate('/leads/new')}>
+            <Plus className="h-4 w-4" /> New Lead
+          </Button>
+        </div>
+      </div>
 
       <Card>
         {loading ? (
           <TableSkeleton />
+        ) : loadError ? (
+          <LoadError bare what="your records" error={loadError} onRetry={fetchRecords} />
         ) : records.length === 0 ? (
           <EmptyState
-            icon={ClipboardList}
-            title="No records found"
+            icon={hasFilters ? SearchX : ClipboardList}
+            title={hasFilters ? 'No matching records' : 'No records found'}
             description={hasFilters ? 'Try adjusting your search or status filter.' : 'Create your first lead to start building your records.'}
           >
-            {!hasFilters && (
-              <Button onClick={() => navigate('/leads/new')}>
+            {hasFilters ? (
+              <Button variant="outline" onClick={clearFilters}>
+                <FilterX className="h-4 w-4" /> Clear
+              </Button>
+            ) : (
+              <Button variant="outline" onClick={() => navigate('/leads/new')}>
                 <Plus className="h-4 w-4" /> New Lead
               </Button>
             )}

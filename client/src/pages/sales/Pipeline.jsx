@@ -10,6 +10,7 @@ import {
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import Pagination from '@/components/shared/Pagination';
 import OrderFunnel from '@/components/sales/OrderFunnel';
@@ -49,6 +50,12 @@ function presetRange(preset) {
 const STAGE_META = Object.fromEntries(PIPELINE_STAGES.map((s) => [s.key, s]));
 
 /**
+ * Calmer funnel bars for this page: one flat tone and a slimmer track instead
+ * of the tall gradient the shared OrderFunnel draws.
+ */
+const CALM_FUNNEL = '[&_.h-7]:h-3 [&_.bg-gradient-to-r]:bg-none [&_.bg-gradient-to-r]:bg-primary/60';
+
+/**
  * The whole pipeline on one screen: the funnel over a booking window, and
  * under it the orders sitting at whichever stage was clicked, oldest first,
  * with how long each has waited and whose move it is.
@@ -66,11 +73,13 @@ export default function Pipeline() {
 
   const [funnel, setFunnel] = useState(null);
   const [funnelLoading, setFunnelLoading] = useState(true);
+  const [funnelError, setFunnelError] = useState('');
   const [stage, setStage] = useState(searchParams.get('stage') || 'open');
   const [orders, setOrders] = useState([]);
   const [meta, setMeta] = useState(null);
   const [page, setPage] = useState(1);
   const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState('');
   const [detail, setDetail] = useState(null);
 
   // Admin-only: everyone who can book an order, for the executive filter.
@@ -98,8 +107,12 @@ export default function Pipeline() {
     try {
       const { data } = await api.get('/sales-orders/funnel', { params: scopeParams() });
       setFunnel(data.data);
+      setFunnelError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setFunnelError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setFunnelLoading(false);
     }
@@ -113,8 +126,12 @@ export default function Pipeline() {
       });
       setOrders(data.data);
       setMeta(data.meta);
+      setListError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setListError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setListLoading(false);
     }
@@ -148,65 +165,46 @@ export default function Pipeline() {
 
   return (
     <div>
-      <PageHeader
-        title="Order Pipeline"
-        description="Every order from booking to customer feedback — where each one stands, how long it has waited, and whose move it is"
-      >
-        <Button variant="outline" onClick={refresh}>
-          <RefreshCw className="h-4 w-4" /> Refresh
-        </Button>
-        {canUseSalesPages(user) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/orders"><ReceiptText className="h-4 w-4" /> Sales Orders</Link>
-          </Button>
-        )}
-        {hasModule(user, MODULES.INVOICING) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/invoicing"><Banknote className="h-4 w-4" /> Invoicing</Link>
-          </Button>
-        )}
-        {hasModule(user, MODULES.DISPATCH) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/dispatch"><Truck className="h-4 w-4" /> Dispatch</Link>
-          </Button>
-        )}
-      </PageHeader>
+      <PageHeader title="Order Pipeline" />
 
-      <Card className="p-4 mb-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Select value={preset} onValueChange={choosePreset}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
+      {/* The first row: which orders the funnel counts, and a manual refresh. */}
+      <div className="workspace-toolbar mb-4">
+        <Select value={preset} onValueChange={choosePreset}>
+          <SelectTrigger className="w-full sm:w-60" aria-label="Booking dates"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {PRESETS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {preset === 'custom' && (
+          <div className="flex items-center gap-2 text-sm">
+            <Input type="date" aria-label="Booked from" className="w-40" value={from} max={to || undefined} onChange={(e) => { setRange([e.target.value, to]); setPage(1); }} />
+            <span className="text-muted-foreground">to</span>
+            <Input type="date" aria-label="Booked to" className="w-40" value={to} min={from || undefined} onChange={(e) => { setRange([from, e.target.value]); setPage(1); }} />
+          </div>
+        )}
+        {isAdmin ? (
+          <Select value={execId} onValueChange={(v) => { setExecId(v); setPage(1); }}>
+            <SelectTrigger className="w-full sm:w-56" aria-label="Executive"><SelectValue placeholder="All executives" /></SelectTrigger>
             <SelectContent>
-              {PRESETS.map((p) => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
+              <SelectItem value={ALL}>All executives</SelectItem>
+              {execs.map((u) => <SelectItem key={u._id} value={u._id}>{u.name}</SelectItem>)}
             </SelectContent>
           </Select>
-          {preset === 'custom' && (
-            <>
-              <Input type="date" value={from} max={to || undefined} onChange={(e) => { setRange([e.target.value, to]); setPage(1); }} />
-              <Input type="date" value={to} min={from || undefined} onChange={(e) => { setRange([from, e.target.value]); setPage(1); }} />
-            </>
-          )}
-          {isAdmin ? (
-            <Select value={execId} onValueChange={(v) => { setExecId(v); setPage(1); }}>
-              <SelectTrigger><SelectValue placeholder="All executives" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All executives</SelectItem>
-                {execs.map((u) => <SelectItem key={u._id} value={u._id}>{u.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          ) : (
-            <label className="flex items-center gap-2 rounded-lg border px-3 text-sm cursor-pointer h-10">
-              <input type="checkbox" className="h-4 w-4 accent-primary" checked={mine} onChange={(e) => { setMine(e.target.checked); setPage(1); }} />
-              Only my orders
-            </label>
-          )}
-        </div>
-      </Card>
+        ) : (
+          <label className="flex items-center gap-2 rounded-lg border px-3 text-sm cursor-pointer h-10">
+            <input type="checkbox" className="h-4 w-4 accent-primary" checked={mine} onChange={(e) => { setMine(e.target.checked); setPage(1); }} />
+            Only my orders
+          </label>
+        )}
+        <Button variant="outline" className="sm:ml-auto" onClick={refresh}>
+          <RefreshCw className="h-4 w-4" /> Refresh
+        </Button>
+      </div>
 
       <Card className="mb-4">
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base flex items-center gap-2">
-            <Workflow className="h-4 w-4 text-primary" /> Funnel
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base font-semibold flex flex-wrap items-center gap-2">
+            Funnel
             {funnel?.range && <span className="text-xs font-normal text-muted-foreground">· booked {funnel.range.label}</span>}
           </CardTitle>
           <CardDescription>
@@ -216,17 +214,19 @@ export default function Pipeline() {
         <CardContent>
           {funnelLoading && !funnel ? (
             <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-8" />)}</div>
+          ) : funnelError && !funnel ? (
+            <LoadError bare what="the funnel" error={funnelError} onRetry={() => fetchFunnel()} />
           ) : funnel?.totals.booked === 0 && funnel?.totals.cancelled === 0 ? (
             <EmptyState icon={Workflow} title="No orders in this window" description="Widen the booking dates, or book the first order." />
           ) : (
-            <OrderFunnel data={funnel} activeStage={stage} onStageClick={chooseStage} />
+            <OrderFunnel data={funnel} activeStage={stage} onStageClick={chooseStage} className={CALM_FUNNEL} />
           )}
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-base flex flex-wrap items-center gap-2">
+      <Card className="overflow-hidden">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-base font-semibold flex flex-wrap items-center gap-2">
             {stage === 'cancelled' ? 'Cancelled' : `${stageMeta?.label || ORDER_STATUS_LABELS[stage]} — here now`}
             {meta && <span className="text-xs font-normal text-muted-foreground">· {meta.total} order{meta.total === 1 ? '' : 's'}</span>}
           </CardTitle>
@@ -235,6 +235,8 @@ export default function Pipeline() {
         <CardContent className="p-0">
           {listLoading ? (
             <TableSkeleton rows={5} />
+          ) : listError ? (
+            <LoadError bare what="the orders at this stage" error={listError} onRetry={() => fetchList()} />
           ) : orders.length === 0 ? (
             <EmptyState icon={ReceiptText} title="Nothing here" description="No orders are sitting at this stage in the chosen window." />
           ) : (

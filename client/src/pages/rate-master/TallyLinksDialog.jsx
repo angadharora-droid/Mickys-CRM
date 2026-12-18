@@ -5,11 +5,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import TableSkeleton from '@/components/shared/TableSkeleton';
+import LoadError from '@/components/shared/LoadError';
+import { cn } from '@/lib/utils';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Link2, Loader2, Search, Wand2 } from 'lucide-react';
+import { Check, Link2, Loader2, Search, Wand2 } from 'lucide-react';
 
 const NONE = '__none__';
 
@@ -52,7 +54,7 @@ function LinkRow({ row, value, onChange }) {
   const changed = value !== row.tallyItem;
 
   return (
-    <div className={`rounded-lg border p-3 space-y-2 ${changed ? 'border-primary/50 bg-primary/5' : ''}`}>
+    <div className={cn('space-y-2 rounded-lg border p-3', changed && 'border-primary/40 bg-primary/[0.03]')}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="min-w-0">
           <p className="font-medium leading-tight">
@@ -63,14 +65,17 @@ function LinkRow({ row, value, onChange }) {
             {!row.active && ' · inactive'}
           </p>
         </div>
-        {row.tallyItem && !row.linkedInStock && (
-          <Badge variant="outline" className="border-red-300 text-red-700">Linked item no longer in Tally</Badge>
-        )}
-        {!row.tallyItem && value && <Badge variant="outline" className="border-primary/40 text-primary">Suggested</Badge>}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {row.tallyItem && !row.linkedInStock && (
+            <Badge variant="outline" className="border-destructive/40 font-medium text-destructive">Linked item no longer in Tally</Badge>
+          )}
+          {!row.tallyItem && value && <Badge variant="outline" className="font-medium text-muted-foreground">Suggested</Badge>}
+          {changed && <Badge variant="outline" className="border-primary/40 font-medium text-primary">Not saved yet</Badge>}
+        </div>
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_12rem]">
         <Select value={value || NONE} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
-          <SelectTrigger><SelectValue placeholder="Not linked" /></SelectTrigger>
+          <SelectTrigger aria-label={`Tally item for ${row.productName}`}><SelectValue placeholder="Not linked" /></SelectTrigger>
           <SelectContent>
             <SelectItem value={NONE}>Not linked</SelectItem>
             {options.map((c) => (
@@ -83,8 +88,10 @@ function LinkRow({ row, value, onChange }) {
           </SelectContent>
         </Select>
         <div className="relative">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
           <Input
+            type="search"
+            aria-label={`Search Tally for ${row.productName}`}
             className="pl-8 h-10"
             placeholder="Search Tally…"
             value={search}
@@ -102,6 +109,8 @@ function LinkRow({ row, value, onChange }) {
 
 export default function TallyLinksDialog({ open, onOpenChange }) {
   const [rows, setRows] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
   const [values, setValues] = useState({});
   const [filter, setFilter] = useState('');
   const [onlyUnlinked, setOnlyUnlinked] = useState(false);
@@ -110,13 +119,15 @@ export default function TallyLinksDialog({ open, onOpenChange }) {
   useEffect(() => {
     if (!open) return;
     setRows(null);
+    setLoadError('');
     api.get('/rate-items/tally-links')
       .then((r) => {
         setRows(r.data.data);
         setValues(Object.fromEntries(r.data.data.map((row) => [row.sku, row.tallyItem || ''])));
       })
-      .catch((err) => { toast.error(apiError(err)); onOpenChange(false); });
-  }, [open, onOpenChange]);
+      // Shown in the dialog with Try again, not closed on the user.
+      .catch((err) => setLoadError(apiError(err)));
+  }, [open, reload]);
 
   const suggestable = (rows || []).filter((r) => !values[r.sku] && r.suggestion);
   const applySuggestions = () => {
@@ -165,17 +176,25 @@ export default function TallyLinksDialog({ open, onOpenChange }) {
           </DialogDescription>
         </DialogHeader>
 
-        {!rows ? (
+        {loadError ? (
+          <LoadError bare what="the rate card items" error={loadError} onRetry={() => setReload((n) => n + 1)} />
+        ) : !rows ? (
           <TableSkeleton rows={6} />
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-48">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input className="pl-9" placeholder="Filter rate items…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                <Input type="search" aria-label="Filter rate items" className="pl-9" placeholder="Filter rate items…" value={filter} onChange={(e) => setFilter(e.target.value)} />
               </div>
-              <Button type="button" variant={onlyUnlinked ? 'default' : 'outline'} onClick={() => setOnlyUnlinked((v) => !v)}>
-                Unlinked only
+              <Button
+                type="button"
+                variant="outline"
+                aria-pressed={onlyUnlinked}
+                className={cn(onlyUnlinked && 'border-primary/50 bg-primary/5 text-primary hover:bg-primary/10')}
+                onClick={() => setOnlyUnlinked((v) => !v)}
+              >
+                {onlyUnlinked && <Check className="h-4 w-4" />} Unlinked only
               </Button>
               <Button type="button" variant="outline" onClick={applySuggestions} disabled={!suggestable.length}>
                 <Wand2 className="h-4 w-4" /> Fill {suggestable.length} suggestion{suggestable.length === 1 ? '' : 's'}
@@ -193,7 +212,15 @@ export default function TallyLinksDialog({ open, onOpenChange }) {
                   onChange={(v) => setValues((s) => ({ ...s, [row.sku]: v }))}
                 />
               ))}
-              {!visible.length && <p className="py-6 text-center text-sm text-muted-foreground">Nothing to show.</p>}
+              {!visible.length && (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  {!rows.length
+                    ? 'There are no rate card items yet.'
+                    : q
+                      ? 'No rate item matches that filter.'
+                      : 'Every rate item is linked.'}
+                </p>
+              )}
             </div>
           </>
         )}

@@ -234,6 +234,37 @@ const settingSchema = new mongoose.Schema(
       // How many logged calls earn the "calls done" points.
       callsRequired: { type: Number, default: 2, min: 1 },
     },
+    // Plant (PMS). Approval limits decide what waits for management: 0 on a
+    // "…Above" limit means every such paper needs approval. makingCostPerKg
+    // adds labour, gas and power to a batch's cost once there is a figure to
+    // trust (0 = material cost only).
+    pms: {
+      goLiveDate: { type: String, default: '' }, // IST 'YYYY-MM-DD'; '' until opening stock is posted
+      approvals: {
+        indentAbove: { type: Number, default: 0, min: 0 }, // purchase indent value at the last price paid (Rs.)
+        poAbove: { type: Number, default: 50000, min: 0 }, // PO value before GST (Rs.) — above it management approves; 0 = every PO
+        rateTolerancePct: { type: Number, default: 0, min: 0, max: 100 }, // rate over the vendor rate list
+        wastageAbove: { type: Number, default: 1000, min: 0 }, // wastage note value (Rs.)
+        sampleAbove: { type: Number, default: 1000, min: 0 }, // free sample note value (Rs.)
+        recountPct: { type: Number, default: 5, min: 0, max: 100 }, // count difference that asks for a recount
+      },
+      makingCostPerKg: { type: Number, default: 0, min: 0 },
+      expiryWarnDays: { type: Number, default: 30, min: 0, max: 730 },
+      // What the production form offers for "shift" and "line". An empty
+      // list takes that question off the form.
+      shifts: { type: [String], default: () => ['Day', 'Night'] },
+      lines: { type: [String], default: () => ['Line 1', 'Line 2'] },
+      // The retorts a batch is started on (user, 2026-12-15: the retort is
+      // picked when the batch starts). An empty list takes it off the form.
+      retorts: { type: [String], default: () => ['Retort 1', 'Retort 2'] },
+      // FG dispatch screen offers the CRM's invoiced sales orders to send
+      // against. Off until the FG items are tied to their Tally names.
+      dispatchLink: { type: Boolean, default: false },
+      // An approved monthly plan writes its day targets (pouches, by the
+      // item's Tally name) as the Day End Report's planned production. Off
+      // until the pouch items carry their Tally names.
+      planFeedsDayEnd: { type: Boolean, default: false },
+    },
     // Defaults merged into every generated kit's term sheet / quotation.
     kit: {
       defaultPaymentTerms: { type: String, default: '100% advance against proforma invoice.' },

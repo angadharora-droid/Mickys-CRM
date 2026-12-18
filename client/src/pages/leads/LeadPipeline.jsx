@@ -11,9 +11,9 @@ import PageHeader from '@/components/shared/PageHeader';
 import StatusBadge from '@/components/shared/StatusBadge';
 import ScoreBadge from '@/components/shared/ScoreBadge';
 import TurnDownDialog from '@/components/leads/TurnDownDialog';
+import LoadError from '@/components/shared/LoadError';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -165,6 +165,7 @@ export default function LeadPipeline() {
 
   const [board, setBoard] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [execs, setExecs] = useState([]);
   const [dragId, setDragId] = useState(null);
@@ -202,8 +203,12 @@ export default function LeadPipeline() {
       if (businessType !== ALL) params.businessType = businessType;
       const { data } = await api.get('/leads/pipeline', { params });
       setBoard(data.data);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      // A refresh that fails keeps the board on screen and says so; a first
+      // load that fails shows the error in place of the board.
+      if (silent) toast.error(apiError(err));
+      else { setBoard(null); setLoadError(apiError(err)); }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -295,72 +300,77 @@ export default function LeadPipeline() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Lead Pipeline" description="Drag leads between stages — New, Live, Client made, or Turned down">
-        <Button variant="outline" onClick={() => load({ silent: true })} disabled={refreshing || loading}>
-          <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} /> Refresh
-        </Button>
-        <Button onClick={() => navigate('/leads/new')}><Plus className="h-4 w-4" /> New Lead</Button>
-      </PageHeader>
+      <PageHeader title="Lead Pipeline" />
 
-      {/* Filters + the funnel summary */}
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className={cn('grid gap-3 sm:grid-cols-2', isAdmin ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
-            <div className="relative sm:col-span-2 lg:col-span-2">
-              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                placeholder="Search client, contact, city, ref…"
-                className="pl-9"
-                value={search}
-                onChange={(e) => setFilter('q', e.target.value)}
-              />
-            </div>
-            <Select value={businessType} onValueChange={(v) => setFilter('biz', v)}>
-              <SelectTrigger><SelectValue placeholder="Business type" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All types</SelectItem>
-                {BUSINESS_TYPES.map((b) => <SelectItem key={b} value={b}>{b}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            {isAdmin && (
-              <Select value={execId} onValueChange={(v) => setFilter('exec', v)}>
-                <SelectTrigger><SelectValue placeholder="Owner" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All owners</SelectItem>
-                  {execs.map((e) => (
-                    <SelectItem key={e._id} value={e._id}>
-                      {e.name}{e.role === 'admin' ? ' — Admin' : e.role === 'pr_manager' ? ' — PR Manager' : ''}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+      {/* First row: find a lead, narrow the board, and the page's actions —
+          with the funnel's counts underneath. */}
+      <div className="workspace-toolbar">
+        <div className="relative min-w-[16rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search the pipeline"
+            placeholder="Search client, contact, city, ref…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => setFilter('q', e.target.value)}
+          />
+        </div>
+        <Select value={businessType} onValueChange={(v) => setFilter('biz', v)}>
+          <SelectTrigger className="w-full sm:w-48" aria-label="Business type"><SelectValue placeholder="Business type" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All types</SelectItem>
+            {BUSINESS_TYPES.map((b) => <SelectItem key={b} value={b}>{b}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        {isAdmin && (
+          <Select value={execId} onValueChange={(v) => setFilter('exec', v)}>
+            <SelectTrigger className="w-full sm:w-52" aria-label="Owner"><SelectValue placeholder="Owner" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All owners</SelectItem>
+              {execs.map((e) => (
+                <SelectItem key={e._id} value={e._id}>
+                  {e.name}{e.role === 'admin' ? ' — Admin' : e.role === 'pr_manager' ? ' — PR Manager' : ''}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+        {hasFilters && (
+          <Button variant="ghost" onClick={clearFilters}>
+            <FilterX className="h-4 w-4" /> Clear filters
+          </Button>
+        )}
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          <Button variant="outline" onClick={() => load({ silent: true })} disabled={refreshing || loading}>
+            <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} /> Refresh
+          </Button>
+          <Button onClick={() => navigate('/leads/new')}><Plus className="h-4 w-4" /> New Lead</Button>
+        </div>
+
+        {board && (
+          <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 border-t pt-3 text-xs text-muted-foreground">
             <span><span className="font-semibold text-foreground">{total.toLocaleString('en-IN')}</span> leads</span>
             {LEAD_STAGES.map((s) => (
               <span key={s} className="inline-flex items-center gap-1.5">
-                <span className={cn('h-2 w-2 rounded-full', STAGE_DOT[s])} />
+                <span className={cn('h-2 w-2 rounded-full', STAGE_DOT[s])} aria-hidden="true" />
                 {STAGE_LABELS[s]} <span className="font-semibold text-foreground">{countOf(s).toLocaleString('en-IN')}</span>
               </span>
             ))}
             <span>
               Conversion <span className="font-semibold text-foreground">{total ? Math.round((everClient / total) * 100) : 0}%</span>
             </span>
-            {hasFilters && (
-              <Button variant="ghost" size="sm" className="h-7 px-2" onClick={clearFilters}>
-                <FilterX className="h-3.5 w-3.5" /> Clear filters
-              </Button>
-            )}
           </div>
-        </CardContent>
-      </Card>
+        )}
+      </div>
 
-      {/* The board */}
+      {/* The board — the four stages share the width, scrolling sideways only on a narrow screen */}
       {loading ? (
         <div className="flex gap-4 overflow-x-auto pb-2">
-          {LEAD_STAGES.map((s) => <Skeleton key={s} className="h-[60vh] w-[290px] shrink-0 rounded-2xl" />)}
+          {LEAD_STAGES.map((s) => <Skeleton key={s} className="h-[60vh] min-w-[260px] flex-1 rounded-2xl" />)}
         </div>
+      ) : !board ? (
+        <LoadError what="the pipeline" error={loadError} onRetry={() => load()} />
       ) : (
         <div className="-mx-1 flex gap-4 overflow-x-auto px-1 pb-3">
           {board?.stages.map((col) => {
@@ -374,7 +384,7 @@ export default function LeadPipeline() {
                 onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOverStage(null); }}
                 onDrop={(e) => onDrop(e, col.key)}
                 className={cn(
-                  'flex w-[290px] shrink-0 flex-col rounded-2xl border bg-muted/30 transition-colors',
+                  'flex min-w-[260px] flex-1 basis-0 flex-col rounded-2xl border bg-muted/30 transition-colors',
                   col.key === 'turned_down' && 'ml-2',
                   over && 'bg-primary/5 ring-2 ring-primary/40'
                 )}

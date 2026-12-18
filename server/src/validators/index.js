@@ -1,5 +1,6 @@
 const { z } = require('zod');
 const { QUOTED_CODES, EXPORT_CURRENCIES } = require('../config/currencies');
+const { PMS_MODULES } = require('../config/pms');
 
 const objectId = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid id');
 
@@ -79,10 +80,11 @@ const changePasswordSchema = z.object({
 const createUserBase = z.object({
   name: z.string().min(2),
   email: z.string().email(),
-  role: z.enum(['admin', 'sales_exec', 'pr_manager']),
-  // Module assignments — which app sections the user can access.
+  role: z.enum(['admin', 'sales_exec', 'pr_manager', 'plant_staff']),
+  // Module assignments — which app sections the user can access (the pms_*
+  // ones are the plant desks).
   modules: z
-    .array(z.enum(['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates']))
+    .array(z.enum(['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates', ...PMS_MODULES]))
     .min(1, 'Assign at least one module')
     .optional(),
   employeeCode: z.string().min(1).max(20).optional().or(z.literal('')),

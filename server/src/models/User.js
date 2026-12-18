@@ -2,14 +2,20 @@ const mongoose = require('mongoose');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 
-const ROLES = ['admin', 'sales_exec', 'pr_manager'];
+const { PMS_MODULES } = require('../config/pms');
+
+// 'plant_staff' is anyone who works only on the plant side (store keeper, QC,
+// production supervisor, purchase): no sales role, just the plant desks ticked
+// on the account.
+const ROLES = ['admin', 'sales_exec', 'pr_manager', 'plant_staff'];
 
 // App sections a user can be assigned to. Admins see everything regardless;
 // everyone else only reaches the modules listed on their account.
 // 'cif_rates' is the CIF rate desk: the account that enters export freight
 // rates. It is the one module an admin does not get automatically — entering a
 // rate needs it ticked on the account itself (cifRate.service isRateUser).
-const MODULES = ['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates'];
+// The pms_* modules are the plant desks (config/pms.js PMS_DESKS).
+const MODULES = ['leads', 'sales_orders', 'invoicing', 'dispatch', 'cif_rates', ...PMS_MODULES];
 
 // bcrypt work factor. 12 is a sensible 2020s default; the cost is embedded in
 // each hash, so raising it doesn't invalidate passwords hashed at a lower cost.

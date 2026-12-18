@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
+import { useAuth } from '@/context/AuthContext';
+import { homeFor } from '@/components/layout/ProtectedRoute';
 import PageHeader from '@/components/shared/PageHeader';
+import LoadError from '@/components/shared/LoadError';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { BackLink } from '@/components/plant/PlantBits';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Card, CardContent } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Select,
@@ -27,9 +31,20 @@ const PROVIDERS = [
   { value: 'custom', label: 'Custom SMTP', detail: 'Enter your own host and port' },
 ];
 
+/** Where "back" goes from a page that is not in the menu: the user's own home. */
+const HOME_LABELS = [['/plant', 'Plant'], ['/sales', 'Sales Orders'], ['/cif-rates', 'CIF Rates']];
+const homeLink = (user) => {
+  const to = homeFor(user);
+  return { to, label: HOME_LABELS.find(([path]) => to.startsWith(path))?.[1] || 'Dashboard' };
+};
+
 export default function EmailSettings() {
+  const { user } = useAuth();
+  const home = homeLink(user);
   const [status, setStatus] = useState(null); // GET /email-settings payload
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [reload, setReload] = useState(0);
   const [saving, setSaving] = useState(false);
   const [unlinkOpen, setUnlinkOpen] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
@@ -47,10 +62,12 @@ export default function EmailSettings() {
   const isCustom = form.provider === 'custom';
 
   useEffect(() => {
+    setLoading(true);
     api
       .get('/email-settings')
       .then(({ data }) => {
         setStatus(data.data);
+        setLoadError('');
         // Prefill the form from the existing link so "replace" edits are easy.
         if (data.data.linked) {
           setForm((f) => ({
@@ -63,9 +80,10 @@ export default function EmailSettings() {
           }));
         }
       })
-      .catch((err) => toast.error(apiError(err)))
+      // Shown in place of the form: a failed read must not look like "no mailbox linked".
+      .catch((err) => setLoadError(apiError(err)))
       .finally(() => setLoading(false));
-  }, []);
+  }, [reload]);
 
   const save = async (e) => {
     e.preventDefault();
@@ -111,8 +129,10 @@ export default function EmailSettings() {
   };
 
   return (
-    <div className="max-w-lg">
+    <div className="mx-auto max-w-xl">
+      <BackLink to={home.to}>{home.label}</BackLink>
       <PageHeader
+        showTitle
         title="Email Settings"
         description="Link your official mailbox so client emails go out from your own address"
       />
@@ -125,6 +145,8 @@ export default function EmailSettings() {
             <Skeleton className="h-10 w-2/3" />
           </CardContent>
         </Card>
+      ) : loadError ? (
+        <LoadError what="your mailbox settings" error={loadError} onRetry={() => setReload((n) => n + 1)} />
       ) : (
         <div className="space-y-4">
           {/* Current status */}
@@ -133,9 +155,10 @@ export default function EmailSettings() {
               {status?.linked ? (
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0">
-                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" />
+                    <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{status.email}</p>
+                      <p className="eyebrow">Linked mailbox</p>
+                      <p className="mt-0.5 text-sm font-medium truncate">{status.email}</p>
                       <p className="text-xs text-muted-foreground">
                         {status.host}:{status.port} · {status.secure ? 'SSL' : 'STARTTLS'}
                         {status.verifiedAt
@@ -153,7 +176,7 @@ export default function EmailSettings() {
                 </div>
               ) : (
                 <div className="flex items-start gap-3">
-                  <Mail className="h-5 w-5 shrink-0 text-muted-foreground mt-0.5" />
+                  <Mail className="h-5 w-5 shrink-0 text-muted-foreground mt-0.5" aria-hidden="true" />
                   <div>
                     <p className="text-sm font-medium">No mailbox linked</p>
                     <p className="text-xs text-muted-foreground mt-1">
@@ -169,12 +192,15 @@ export default function EmailSettings() {
 
           {/* Link / replace form */}
           <Card>
-            <CardContent className="pt-6">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base">{status?.linked ? 'Replace the linked mailbox' : 'Link your mailbox'}</CardTitle>
+            </CardHeader>
+            <CardContent>
               <form onSubmit={save} className="space-y-4">
                 <div className="space-y-2">
-                  <Label>Email provider</Label>
+                  <Label htmlFor="mail-provider">Email provider</Label>
                   <Select value={form.provider} onValueChange={(val) => setField('provider', val)}>
-                    <SelectTrigger>
+                    <SelectTrigger id="mail-provider">
                       <SelectValue placeholder="Select provider" />
                     </SelectTrigger>
                     <SelectContent>
@@ -192,16 +218,18 @@ export default function EmailSettings() {
                   <>
                     <div className="grid grid-cols-3 gap-3">
                       <div className="space-y-2 col-span-2">
-                        <Label>SMTP host</Label>
+                        <Label htmlFor="mail-host">SMTP host</Label>
                         <Input
+                          id="mail-host"
                           placeholder="smtp.example.com"
                           value={form.host}
                           onChange={(e) => setField('host', e.target.value)}
                         />
                       </div>
                       <div className="space-y-2">
-                        <Label>Port</Label>
+                        <Label htmlFor="mail-port">Port</Label>
                         <Input
+                          id="mail-port"
                           type="number"
                           placeholder="465"
                           value={form.port}
@@ -209,7 +237,7 @@ export default function EmailSettings() {
                         />
                       </div>
                     </div>
-                    <label className="flex items-center gap-2 text-sm">
+                    <label className="flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm">
                       <Checkbox checked={form.secure} onCheckedChange={(val) => setField('secure', Boolean(val))} />
                       Use SSL (port 465). Leave off for STARTTLS ports like 587.
                     </label>
@@ -217,8 +245,9 @@ export default function EmailSettings() {
                 )}
 
                 <div className="space-y-2">
-                  <Label>Official email address</Label>
+                  <Label htmlFor="mail-email">Official email address</Label>
                   <Input
+                    id="mail-email"
                     type="email"
                     autoComplete="email"
                     placeholder="you@mickys.in"
@@ -227,8 +256,9 @@ export default function EmailSettings() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label>Mailbox password</Label>
+                  <Label htmlFor="mail-password">Mailbox password</Label>
                   <Input
+                    id="mail-password"
                     type="password"
                     autoComplete="new-password"
                     value={form.password}
@@ -241,18 +271,20 @@ export default function EmailSettings() {
                   )}
                 </div>
 
-                <div className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground mt-0.5" />
+                <div className="flex items-start gap-2 rounded-lg border bg-muted/30 p-3">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-muted-foreground mt-0.5" aria-hidden="true" />
                   <p className="text-xs text-muted-foreground">
                     Your login is verified with the mail server before it&rsquo;s saved, and the password is
                     stored encrypted. It is never shown again anywhere in the app.
                   </p>
                 </div>
 
-                <Button type="submit" disabled={saving}>
-                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                  {saving ? 'Verifying with mail server…' : status?.linked ? 'Verify & replace mailbox' : 'Verify & link mailbox'}
-                </Button>
+                <div className="flex justify-end border-t pt-5">
+                  <Button type="submit" disabled={saving}>
+                    {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                    {saving ? 'Verifying with mail server…' : status?.linked ? 'Verify & replace mailbox' : 'Verify & link mailbox'}
+                  </Button>
+                </div>
               </form>
             </CardContent>
           </Card>

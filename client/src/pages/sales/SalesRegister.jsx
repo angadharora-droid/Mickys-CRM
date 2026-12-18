@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import useAutoRefresh from '@/lib/useAutoRefresh';
-import { useAuth } from '@/context/AuthContext';
-import { MODULES, hasModule } from '@/lib/constants';
-import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
+import { formatCurrency, formatDate, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import StatCard from '@/components/shared/StatCard';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import Pagination from '@/components/shared/Pagination';
 import OrderDetailDialog from '@/components/sales/OrderDetailDialog';
@@ -18,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Search, FileSpreadsheet, Download, Loader2, RefreshCw, Banknote, IndianRupee, ReceiptText, Link2 } from 'lucide-react';
+import { Search, FileSpreadsheet, Download, Loader2, RefreshCw, IndianRupee, ReceiptText, Link2, AlertTriangle } from 'lucide-react';
 
 const CUSTOM = '__custom__';
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -45,7 +44,6 @@ const monthRange = (v) => {
  * the CRM order it settled (or the fact that it names none) beside it.
  */
 export default function SalesRegister() {
-  const { user } = useAuth();
   const months = useMemo(monthOptions, []);
   const [month, setMonth] = useState(months[0].value);
   const [[from, to], setRange] = useState(() => monthRange(months[0].value));
@@ -58,6 +56,7 @@ export default function SalesRegister() {
   const [rows, setRows] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [exporting, setExporting] = useState(false);
   const [detail, setDetail] = useState(null);
 
@@ -76,8 +75,12 @@ export default function SalesRegister() {
       const { data } = await api.get('/invoicing/register', { params: { ...params(), page, limit: 50 } });
       setRows(data.data);
       setMeta(data.meta);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -119,24 +122,50 @@ export default function SalesRegister() {
 
   return (
     <div>
-      <PageHeader
-        title="Sales Register"
-        description="Every sales invoice Tally has sent to the CRM, as the register reads it — basic value is the Sales A/c amount before GST"
-      >
-        <Button variant="outline" onClick={fetchRows}>
-          <RefreshCw className="h-4 w-4" /> Refresh
-        </Button>
-        {hasModule(user, MODULES.INVOICING) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/invoicing"><Banknote className="h-4 w-4" /> Invoicing</Link>
-          </Button>
-        )}
-        <Button onClick={exportXlsx} disabled={exporting || !totals?.count}>
-          {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Export Excel
-        </Button>
-      </PageHeader>
+      <PageHeader title="Sales Register" />
 
-      <div className="grid gap-4 grid-cols-2 lg:grid-cols-4 mb-4">
+      {/* The first row: the period, finding an invoice, and the export. */}
+      <div className="workspace-toolbar mb-4">
+        <Select value={month} onValueChange={chooseMonth}>
+          <SelectTrigger className="w-full sm:w-44" aria-label="Month"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {months.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+            <SelectItem value={CUSTOM}>Custom dates</SelectItem>
+          </SelectContent>
+        </Select>
+        {month === CUSTOM && (
+          <div className="flex items-center gap-2 text-sm">
+            <Input type="date" aria-label="From" className="w-40" value={from} max={to || undefined} onChange={(e) => { setRange([e.target.value, to]); setPage(1); }} />
+            <span className="text-muted-foreground">to</span>
+            <Input type="date" aria-label="To" className="w-40" value={to} min={from || undefined} onChange={(e) => { setRange([from, e.target.value]); setPage(1); }} />
+          </div>
+        )}
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search party, voucher no., ref or order no."
+            placeholder="Party, voucher no., ref or order no.…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
+        </div>
+        <label className="flex h-10 items-center gap-2 rounded-lg border px-3 text-sm cursor-pointer">
+          <input type="checkbox" className="h-4 w-4 accent-primary" checked={unmatched} onChange={(e) => { setUnmatched(e.target.checked); setPage(1); }} />
+          Without CRM order only
+        </label>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => fetchRows()}>
+            <RefreshCw className="h-4 w-4" /> Refresh
+          </Button>
+          <Button onClick={exportXlsx} disabled={exporting || !totals?.count}>
+            {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Export Excel
+          </Button>
+        </div>
+      </div>
+
+      <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard title="Invoices" value={totals ? totals.count.toLocaleString('en-IN') : '—'} hint={meta?.range?.label || ''} icon={ReceiptText} />
         <StatCard title="Basic Value" value={totals ? formatCurrency(totals.basicValue) : '—'} hint="Sales A/c, before GST" icon={IndianRupee} tone="success" />
         <StatCard title="Gross Total" value={totals ? formatCurrency(totals.amount) : '—'} hint={totals?.other ? `GST + round off ${formatCurrency(totals.other)}` : 'As billed'} icon={IndianRupee} tone="gold" />
@@ -146,38 +175,15 @@ export default function SalesRegister() {
           hint={totals ? `${totals.matched} matched to orders` : ''}
           icon={Link2}
           tone={totals && totals.count - totals.matched > 0 ? 'warning' : 'success'}
+          onClick={totals && totals.count - totals.matched > 0 && !unmatched ? () => { setUnmatched(true); setPage(1); } : undefined}
         />
       </div>
 
-      <Card className="p-4 mb-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <Select value={month} onValueChange={chooseMonth}>
-            <SelectTrigger><SelectValue /></SelectTrigger>
-            <SelectContent>
-              {months.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
-              <SelectItem value={CUSTOM}>Custom dates</SelectItem>
-            </SelectContent>
-          </Select>
-          {month === CUSTOM && (
-            <>
-              <Input type="date" value={from} max={to || undefined} onChange={(e) => { setRange([e.target.value, to]); setPage(1); }} />
-              <Input type="date" value={to} min={from || undefined} onChange={(e) => { setRange([from, e.target.value]); setPage(1); }} />
-            </>
-          )}
-          <div className={cn('relative', month === CUSTOM ? 'lg:col-span-1' : 'lg:col-span-3')}>
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Party, voucher no., ref or order no.…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          </div>
-          <label className="flex h-10 items-center gap-2 rounded-lg border px-3 text-sm cursor-pointer">
-            <input type="checkbox" className="h-4 w-4 accent-primary" checked={unmatched} onChange={(e) => { setUnmatched(e.target.checked); setPage(1); }} />
-            Without CRM order only
-          </label>
-        </div>
-      </Card>
-
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton rows={8} />
+        ) : error ? (
+          <LoadError bare what="the sales register" error={error} onRetry={() => fetchRows()} />
         ) : rows.length === 0 ? (
           <EmptyState
             icon={FileSpreadsheet}
@@ -187,7 +193,13 @@ export default function SalesRegister() {
                 ? 'Tally has sent no sales invoices dated in this range. Invoices arrive with every Tally push once the updated TDL is loaded.'
                 : 'Try another month, search or filter.'
             }
-          />
+          >
+            {(search || unmatched) && (
+              <Button variant="outline" onClick={() => { setSearch(''); setUnmatched(false); setPage(1); }}>
+                Clear filters
+              </Button>
+            )}
+          </EmptyState>
         ) : (
           <>
             <div className="overflow-x-auto">
@@ -263,9 +275,9 @@ export default function SalesRegister() {
                         Grand Total · {totals.count} invoice{totals.count === 1 ? '' : 's'}
                         <span className="hidden lg:inline text-xs font-normal text-muted-foreground"> · {meta.range.label}</span>
                       </TableCell>
-                      <TableCell className="text-right tabular-nums font-bold">{formatCurrency(totals.basicValue)}</TableCell>
+                      <TableCell className="text-right tabular-nums font-semibold">{formatCurrency(totals.basicValue)}</TableCell>
                       <TableCell className="text-right tabular-nums hidden sm:table-cell">{formatCurrency(totals.other)}</TableCell>
-                      <TableCell className="text-right tabular-nums font-bold">{formatCurrency(totals.amount)}</TableCell>
+                      <TableCell className="text-right tabular-nums font-semibold">{formatCurrency(totals.amount)}</TableCell>
                       <TableCell className="hidden md:table-cell" />
                     </TableRow>
                   </TableFooter>
@@ -274,7 +286,8 @@ export default function SalesRegister() {
             </div>
             {totals?.basis && totals.basis.withBasic < totals.count && (
               <div className="mx-4 my-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
-                <p className="font-medium">
+                <p className="flex items-start gap-1.5 font-medium">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   * {totals.count - totals.basis.withBasic} of {totals.count} invoices arrived without a usable basic value, so their billed total is shown.
                 </p>
                 <p className="mt-1">

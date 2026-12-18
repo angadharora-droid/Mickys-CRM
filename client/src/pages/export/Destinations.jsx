@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { Button } from '@/components/ui/button';
@@ -29,9 +30,10 @@ const EMPTY = { name: '', code: '', cirPercent: 0.5, partLoadFreightPerKg: 0 };
  * Export destinations (CIR insurance % + part-load freight per country) and
  * the full-load container / port-cost settings. Read-only for non-admins.
  */
-export default function Destinations({ isAdmin }) {
+export default function Destinations({ isAdmin, tabs = null }) {
   const [countries, setCountries] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -52,8 +54,9 @@ export default function Destinations({ isAdmin }) {
       ]);
       setCountries(countriesRes.data.data);
       setConfig(configRes.data.data);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -124,116 +127,146 @@ export default function Destinations({ isAdmin }) {
 
   return (
     <div className="space-y-4">
-      {/* ---------- Countries ---------- */}
-      <Card>
-        <div className="flex items-center justify-between p-4 pb-0">
-          <div className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-muted-foreground" />
-            <h3 className="font-semibold text-sm">Destination countries</h3>
-          </div>
-          {isAdmin && <Button size="sm" onClick={openCreate}><Plus className="h-4 w-4" /> New destination</Button>}
+      {/* ---------- first row: the tab switch and this tab's main action ---------- */}
+      {(tabs || isAdmin) && (
+        <div className="workspace-toolbar">
+          {tabs}
+          <div className="flex-1" />
+          {isAdmin && <Button onClick={openCreate}><Plus className="h-4 w-4" /> New destination</Button>}
         </div>
-        <div className="p-4">
-          {loading ? (
-            <TableSkeleton />
-          ) : countries.length === 0 ? (
-            <EmptyState icon={Globe} title="No destinations yet" description="Add the countries you export to, with their CIR and part-load freight rates." />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Country</TableHead>
-                  <TableHead className="text-right">CIR (insurance)</TableHead>
-                  <TableHead className="text-right">Part-load freight</TableHead>
-                  <TableHead>Status</TableHead>
-                  {isAdmin && <TableHead className="w-24" />}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {countries.map((c) => (
-                  <TableRow key={c._id}>
-                    <TableCell>
-                      <p className="font-medium">{c.name}</p>
-                      {c.code && <p className="text-xs text-muted-foreground font-mono">{c.code}</p>}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">{c.cirPercent}% of goods value</TableCell>
-                    <TableCell className="text-right tabular-nums">₹{Number(c.partLoadFreightPerKg).toLocaleString('en-IN')}/kg</TableCell>
-                    <TableCell><Badge variant={c.isActive ? 'secondary' : 'outline'}>{c.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
-                    {isAdmin && (
-                      <TableCell>
-                        <div className="flex gap-1 justify-end">
-                          <Button variant="ghost" size="icon" onClick={() => openEdit(c)}><Pencil className="h-4 w-4" /></Button>
-                          {c.isActive && (
-                            <Button variant="ghost" size="icon" className="text-destructive" onClick={() => setDeleting(c)}><Trash2 className="h-4 w-4" /></Button>
-                          )}
-                        </div>
-                      </TableCell>
-                    )}
+      )}
+
+      {loadError && !loading ? (
+        <LoadError what="the export destinations" error={loadError} onRetry={fetchAll} />
+      ) : (
+        <>
+          {/* ---------- Countries ---------- */}
+          <Card className="overflow-hidden">
+            <div className="flex items-center gap-2 border-b px-5 py-4">
+              <Globe className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+              <h3 className="text-base font-semibold">Destination countries</h3>
+              {!loading && countries.length > 0 && <span className="text-sm text-muted-foreground">· {countries.length}</span>}
+            </div>
+            {loading ? (
+              <TableSkeleton />
+            ) : countries.length === 0 ? (
+              <EmptyState icon={Globe} title="No destinations yet" description="Add the countries you export to, with their CIR and part-load freight rates." />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="pl-5">Country</TableHead>
+                    <TableHead className="text-right">CIR (insurance)</TableHead>
+                    <TableHead className="text-right">Part-load freight</TableHead>
+                    <TableHead>Status</TableHead>
+                    {isAdmin && <TableHead className="w-24 pr-5"><span className="sr-only">Actions</span></TableHead>}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </div>
-      </Card>
-
-      {/* ---------- Containers / port costs ---------- */}
-      {config && (
-        <Card className="p-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <Container className="h-4 w-4 text-muted-foreground" />
-              <h3 className="font-semibold text-sm">Full-load containers</h3>
-            </div>
-            {isAdmin && !containerDraft && (
-              <Button size="sm" variant="outline" onClick={editContainers}><Pencil className="h-4 w-4" /> Edit</Button>
+                </TableHeader>
+                <TableBody>
+                  {countries.map((c) => (
+                    <TableRow key={c._id}>
+                      <TableCell className="pl-5">
+                        <p className="font-medium">{c.name}</p>
+                        {c.code && <p className="text-xs text-muted-foreground font-mono">{c.code}</p>}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{c.cirPercent}% of goods value</TableCell>
+                      <TableCell className="text-right tabular-nums">₹{Number(c.partLoadFreightPerKg).toLocaleString('en-IN')}/kg</TableCell>
+                      <TableCell><Badge variant={c.isActive ? 'secondary' : 'outline'}>{c.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
+                      {isAdmin && (
+                        <TableCell className="pr-5">
+                          <div className="flex gap-1 justify-end">
+                            <Button
+                              variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                              aria-label={`Edit ${c.name}`} title="Edit"
+                              onClick={() => openEdit(c)}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                            {c.isActive && (
+                              <Button
+                                variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                aria-label={`Deactivate ${c.name}`} title="Deactivate"
+                                onClick={() => setDeleting(c)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      )}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
             )}
-          </div>
+          </Card>
 
-          {!containerDraft ? (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {Object.entries(config.containers).map(([size, c]) => (
-                <div key={size} className="rounded-lg border p-3">
-                  <p className="font-medium">{c.label}</p>
-                  <p className="text-sm text-muted-foreground mt-1">
-                    Capacity {c.capacityTonsMin}–{c.capacityTonsMax} ton · Port transportation ₹{Number(c.portTransportInr).toLocaleString('en-IN')}
-                  </p>
+          {/* ---------- Containers / port costs ---------- */}
+          {config && (
+            <Card className="p-5">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2">
+                  <Container className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                  <h3 className="text-base font-semibold">Full-load containers</h3>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                {Object.entries(containerDraft).map(([size, c]) => (
-                  <div key={size} className="rounded-lg border p-3 space-y-3">
-                    <div className="space-y-2">
-                      <Label>Label</Label>
-                      <Input value={c.label} onChange={(e) => setContainerField(size, 'label', e.target.value)} />
+                {isAdmin && !containerDraft && (
+                  <Button size="sm" variant="outline" onClick={editContainers}><Pencil className="h-4 w-4" /> Edit</Button>
+                )}
+              </div>
+
+              {!containerDraft ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {Object.entries(config.containers).map(([size, c]) => (
+                    <div key={size} className="rounded-lg border bg-muted/20 p-4">
+                      <p className="font-medium">{c.label}</p>
+                      <dl className="mt-2 grid grid-cols-2 gap-3 text-sm">
+                        <div>
+                          <dt className="eyebrow">Capacity</dt>
+                          <dd className="mt-0.5 tabular-nums">{c.capacityTonsMin}–{c.capacityTonsMax} ton</dd>
+                        </div>
+                        <div>
+                          <dt className="eyebrow">Port transportation</dt>
+                          <dd className="mt-0.5 tabular-nums">₹{Number(c.portTransportInr).toLocaleString('en-IN')}</dd>
+                        </div>
+                      </dl>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div className="space-y-2">
-                        <Label>Capacity min (t)</Label>
-                        <Input type="number" step="any" min="0" value={c.capacityTonsMin} onChange={(e) => setContainerField(size, 'capacityTonsMin', e.target.value)} />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {Object.entries(containerDraft).map(([size, c]) => (
+                      <div key={size} className="rounded-lg border p-3 space-y-3">
+                        <div className="space-y-2">
+                          <Label>Label</Label>
+                          <Input value={c.label} onChange={(e) => setContainerField(size, 'label', e.target.value)} />
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-2">
+                            <Label>Capacity min (t)</Label>
+                            <Input type="number" step="any" min="0" value={c.capacityTonsMin} onChange={(e) => setContainerField(size, 'capacityTonsMin', e.target.value)} />
+                          </div>
+                          <div className="space-y-2">
+                            <Label>Capacity max (t)</Label>
+                            <Input type="number" step="any" min="0" value={c.capacityTonsMax} onChange={(e) => setContainerField(size, 'capacityTonsMax', e.target.value)} />
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Port transportation (₹)</Label>
+                          <Input type="number" step="any" min="0" value={c.portTransportInr} onChange={(e) => setContainerField(size, 'portTransportInr', e.target.value)} />
+                        </div>
                       </div>
-                      <div className="space-y-2">
-                        <Label>Capacity max (t)</Label>
-                        <Input type="number" step="any" min="0" value={c.capacityTonsMax} onChange={(e) => setContainerField(size, 'capacityTonsMax', e.target.value)} />
-                      </div>
-                    </div>
-                    <div className="space-y-2">
-                      <Label>Port transportation (₹)</Label>
-                      <Input type="number" step="any" min="0" value={c.portTransportInr} onChange={(e) => setContainerField(size, 'portTransportInr', e.target.value)} />
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-              <div className="flex gap-2 justify-end">
-                <Button variant="outline" onClick={() => setContainerDraft(null)} disabled={savingConfig}>Cancel</Button>
-                <Button onClick={saveContainers} disabled={savingConfig}>{savingConfig ? 'Saving…' : 'Save containers'}</Button>
-              </div>
-            </div>
+                  <div className="flex gap-2 justify-end">
+                    <Button variant="outline" onClick={() => setContainerDraft(null)} disabled={savingConfig}>Cancel</Button>
+                    <Button onClick={saveContainers} disabled={savingConfig}>{savingConfig ? 'Saving…' : 'Save containers'}</Button>
+                  </div>
+                </div>
+              )}
+            </Card>
           )}
-        </Card>
+        </>
       )}
 
       {/* ---------- Country dialog ---------- */}
@@ -245,8 +278,8 @@ export default function Destinations({ isAdmin }) {
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label>Country name *</Label>
-                <Input placeholder="e.g. United Arab Emirates" {...register('name')} />
+                <Label htmlFor="dest-name">Country name *</Label>
+                <Input id="dest-name" placeholder="e.g. United Arab Emirates" {...register('name')} />
                 {errors.name && <p className="text-sm text-destructive">{errors.name.message}</p>}
               </div>
               <div className="space-y-2">

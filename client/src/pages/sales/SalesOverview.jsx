@@ -3,12 +3,11 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import useAutoRefresh from '@/lib/useAutoRefresh';
-import { useAuth } from '@/context/AuthContext';
-import { ROLES, MODULES, hasModule } from '@/lib/constants';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import StatCard from '@/components/shared/StatCard';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import OrderFunnel from '@/components/sales/OrderFunnel';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -16,14 +15,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import {
-  Boxes, PackageCheck, IndianRupee, Tags, ReceiptText, RefreshCw, ClipboardList, TriangleAlert, BarChart3,
-  Settings, Workflow, Banknote, Truck,
+  ArrowRight, Boxes, PackageCheck, IndianRupee, Tags, RefreshCw, ClipboardList, TriangleAlert,
 } from 'lucide-react';
 
+/**
+ * Calmer funnel bars for this page: one flat tone and a slimmer track instead
+ * of the tall gradient the shared OrderFunnel draws.
+ */
+const CALM_FUNNEL = '[&_.h-7]:h-3 [&_.bg-gradient-to-r]:bg-none [&_.bg-gradient-to-r]:bg-primary/60';
+
 export default function SalesOverview() {
-  const { user } = useAuth();
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [funnel, setFunnel] = useState(null);
 
   const fetchSummary = useCallback(async ({ silent = false } = {}) => {
@@ -31,8 +35,12 @@ export default function SalesOverview() {
     try {
       const { data } = await api.get('/stock/summary');
       setSummary(data.data);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -50,87 +58,41 @@ export default function SalesOverview() {
 
   const totals = summary?.totals;
   const lastSync = summary?.lastSync;
+  const syncText = lastSync
+    ? `Stock synced from Tally ${formatDateTime(lastSync.at)} (${lastSync.itemCount} items${lastSync.by ? ` · by ${lastSync.by}` : ''})`
+    : 'Live stock position from Tally';
 
   return (
-    <div>
-      <PageHeader
-        title="Sales Overview"
-        description={
-          lastSync
-            ? `Stock synced from Tally ${formatDateTime(lastSync.at)} (${lastSync.itemCount} items${lastSync.by ? ` · by ${lastSync.by}` : ''})`
-            : 'Live stock position from Tally'
-        }
-      >
-        <Button asChild variant="outline">
-          <Link to="/sales/stock">
-            <Boxes className="h-4 w-4" /> View stock
-          </Link>
-        </Button>
-        {/* The bottom tab bar is full at five tabs, so this header is how a
-            phone reaches the rest of the module — reports for everyone, and
-            settings for an admin. */}
-        <Button asChild variant="outline">
-          <Link to="/sales/reports">
-            <BarChart3 className="h-4 w-4" /> Reports
-          </Link>
-        </Button>
-        <Button asChild variant="outline">
-          <Link to="/sales/pipeline">
-            <Workflow className="h-4 w-4" /> Pipeline
-          </Link>
-        </Button>
-        {hasModule(user, MODULES.INVOICING) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/invoicing">
-              <Banknote className="h-4 w-4" /> Invoicing
-            </Link>
-          </Button>
-        )}
-        {hasModule(user, MODULES.DISPATCH) && (
-          <Button asChild variant="outline">
-            <Link to="/sales/dispatch">
-              <Truck className="h-4 w-4" /> Dispatch
-            </Link>
-          </Button>
-        )}
-        {user?.role === ROLES.ADMIN && (
-          <Button asChild variant="outline">
-            <Link to="/sales/settings">
-              <Settings className="h-4 w-4" /> Settings
-            </Link>
-          </Button>
-        )}
-      </PageHeader>
+    <div className="space-y-4">
+      <PageHeader title="Sales Overview" description={syncText} />
 
       {/* The order funnel sits first: it is the one card every desk reads,
           and it stands whether or not Tally has synced yet. */}
       {funnel && (funnel.totals.booked > 0 || funnel.totals.cancelled > 0) && (
-        <Card className="mb-4">
-          <CardHeader className="pb-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle className="text-base flex items-center gap-2">
-                  <Workflow className="h-4 w-4 text-primary" /> Order pipeline
-                </CardTitle>
-                <CardDescription>Booking → payment → Tally invoice → dispatch → delivery → feedback, across every order</CardDescription>
-              </div>
-              <Button asChild variant="outline" size="sm">
-                <Link to="/sales/pipeline">Open pipeline</Link>
-              </Button>
+        <Card>
+          <CardHeader className="flex-row items-start justify-between gap-3 space-y-0 pb-3">
+            <div className="min-w-0">
+              <CardTitle className="text-base font-semibold">Order pipeline</CardTitle>
+              <CardDescription>Booking → payment → Tally invoice → dispatch → delivery → feedback, across every order</CardDescription>
             </div>
+            <Button asChild variant="ghost" size="sm" className="shrink-0">
+              <Link to="/sales/pipeline">Open pipeline <ArrowRight className="h-4 w-4" /></Link>
+            </Button>
           </CardHeader>
           <CardContent>
-            <OrderFunnel data={funnel} compact />
+            <OrderFunnel data={funnel} compact className={CALM_FUNNEL} />
           </CardContent>
         </Card>
       )}
 
-      {loading ? (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      {loading && !summary ? (
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-3">
           {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-28 rounded-xl" />
+            <Skeleton key={i} className="h-[108px] rounded-xl" />
           ))}
         </div>
+      ) : error && !summary ? (
+        <LoadError what="the stock overview" error={error} onRetry={() => fetchSummary()} />
       ) : !lastSync ? (
         <Card>
           <EmptyState
@@ -145,8 +107,13 @@ export default function SalesOverview() {
         </Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            <StatCard title="Stock Items" value={totals.items.toLocaleString('en-IN')} icon={Boxes} />
+          <div className="grid grid-cols-2 gap-4 xl:grid-cols-3">
+            <StatCard
+              title="Stock Items"
+              value={totals.items.toLocaleString('en-IN')}
+              hint={`Synced ${formatDateTime(lastSync.at)}${lastSync.by ? ` · by ${lastSync.by}` : ''}`}
+              icon={Boxes}
+            />
             <StatCard
               title="In Stock"
               value={totals.inStock.toLocaleString('en-IN')}
@@ -168,22 +135,21 @@ export default function SalesOverview() {
               icon={ClipboardList}
               tone="warning"
             />
-            <Link to="/sales/stock?availability=short" className="block">
-              <StatCard
-                title="Short (Oversold)"
-                value={totals.shortItems.toLocaleString('en-IN')}
-                hint="Sold beyond stock — tap to see them"
-                icon={TriangleAlert}
-                tone={totals.shortItems > 0 ? 'danger' : 'success'}
-              />
-            </Link>
-            <StatCard title="Stock Groups" value={summary.byGroup.length} icon={Tags} />
+            <StatCard
+              title="Short (Oversold)"
+              value={totals.shortItems.toLocaleString('en-IN')}
+              hint={totals.shortItems > 0 ? 'Sold beyond stock — click to see them' : 'Nothing sold beyond stock'}
+              icon={TriangleAlert}
+              tone={totals.shortItems > 0 ? 'danger' : 'success'}
+              to="/sales/stock?availability=short"
+            />
+            <StatCard title="Stock Groups" value={summary.byGroup.length} hint="Groups in Tally's stock list" icon={Tags} tone="muted" />
           </div>
 
-          <div className="grid gap-4 mt-4 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <CardHeader>
-                <CardTitle className="text-base">Stock by group</CardTitle>
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Card className="overflow-hidden lg:col-span-2">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">Stock by group</CardTitle>
               </CardHeader>
               <CardContent className="p-0">
                 <Table>
@@ -204,7 +170,7 @@ export default function SalesOverview() {
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{g.items}</TableCell>
                         <TableCell className="text-right tabular-nums hidden sm:table-cell">{g.inStock}</TableCell>
-                        <TableCell className={`text-right tabular-nums ${g.shortItems > 0 ? 'text-red-600' : 'text-muted-foreground'}`}>
+                        <TableCell className={`text-right tabular-nums ${g.shortItems > 0 ? 'font-medium text-red-600' : 'text-muted-foreground'}`}>
                           {g.shortItems}
                         </TableCell>
                         <TableCell className="text-right tabular-nums hidden sm:table-cell">{formatCurrency(g.closingValue)}</TableCell>
@@ -216,29 +182,24 @@ export default function SalesOverview() {
             </Card>
 
             <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Sales orders</CardTitle>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">Sales orders</CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="flex flex-col items-start gap-3 text-sm text-muted-foreground">
-                  <div className="rounded-xl bg-accent/60 ring-1 ring-border p-3">
-                    <ReceiptText className="h-6 w-6 text-primary/60" />
-                  </div>
+              <CardContent className="space-y-3 text-sm text-muted-foreground">
+                <p>
+                  Every order that has not reached Tally yet holds its items back, so the stock page shows what is
+                  genuinely left to sell rather than what Tally still counts.
+                </p>
+                {summary.orphanReservations?.items > 0 && (
                   <p>
-                    Every order that has not reached Tally yet holds its items back, so the stock page shows what is
-                    genuinely left to sell rather than what Tally still counts.
+                    {summary.orphanReservations.items} ordered item
+                    {summary.orphanReservations.items === 1 ? '' : 's'} no longer exist in Tally&rsquo;s stock list,
+                    so nothing is being held back for them.
                   </p>
-                  {summary.orphanReservations?.items > 0 && (
-                    <p>
-                      {summary.orphanReservations.items} ordered item
-                      {summary.orphanReservations.items === 1 ? '' : 's'} no longer exist in Tally&rsquo;s stock list,
-                      so nothing is being held back for them.
-                    </p>
-                  )}
-                  <Button asChild variant="outline" size="sm">
-                    <Link to="/sales/orders">Open Sales Orders</Link>
-                  </Button>
-                </div>
+                )}
+                <Button asChild variant="ghost" size="sm" className="-ml-3">
+                  <Link to="/sales/orders">Open Sales Orders <ArrowRight className="h-4 w-4" /></Link>
+                </Button>
               </CardContent>
             </Card>
           </div>

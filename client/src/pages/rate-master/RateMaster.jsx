@@ -8,6 +8,7 @@ import { formatCurrency } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { Button } from '@/components/ui/button';
@@ -34,12 +35,15 @@ const schema = z.object({
 
 const EMPTY = { sku: '', productName: '', packSize: '', category: '', mrp: 0, netRate: 0, suggestiveMargin: 0, gst: 18 };
 
+const KIT_LABELS = { distributor: 'Distributor', institutional: 'Institutional', b2c: 'B2C (MRP)' };
+
 export default function RateMaster() {
   const [linksOpen, setLinksOpen] = useState(false);
   const [kitType, setKitType] = useState('distributor');
   const [items, setItems] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -62,8 +66,9 @@ export default function RateMaster() {
       const { data } = await api.get('/rate-items', { params });
       setItems(data.data);
       setMeta(data.meta);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -124,48 +129,66 @@ export default function RateMaster() {
     }
   };
 
+  const kitLabel = KIT_LABELS[kitType];
+
   return (
-    <div>
-      <PageHeader title="Rate Master" description="Master price lists used to pre-fill kit rate cards">
-        <Button variant="outline" onClick={() => setLinksOpen(true)}><Link2 className="h-4 w-4" /> Link to Tally</Button>
-        <Button onClick={openCreate}><Plus className="h-4 w-4" /> New Rate</Button>
-      </PageHeader>
+    <div className="space-y-4">
+      <PageHeader title="Rate Master" />
       <TallyLinksDialog open={linksOpen} onOpenChange={setLinksOpen} />
 
-      <Tabs value={kitType} onValueChange={(v) => { setKitType(v); setPage(1); setExpandedRows({}); }} className="mb-4">
-        <TabsList>
-          <TabsTrigger value="distributor">Distributor</TabsTrigger>
-          <TabsTrigger value="institutional">Institutional</TabsTrigger>
-          <TabsTrigger value="b2c">B2C (MRP)</TabsTrigger>
-        </TabsList>
-      </Tabs>
-
-      <Card className="p-4 mb-4">
-        <div className="relative max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search name, SKU or category…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
+      {/* ---- first row: which price list, finding a rate, and the page's actions ---- */}
+      <div className="workspace-toolbar">
+        <Tabs value={kitType} onValueChange={(v) => { setKitType(v); setPage(1); setExpandedRows({}); }}>
+          <TabsList aria-label="Price list">
+            <TabsTrigger value="distributor">Distributor</TabsTrigger>
+            <TabsTrigger value="institutional">Institutional</TabsTrigger>
+            <TabsTrigger value="b2c">B2C (MRP)</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search rates"
+            placeholder="Search name, SKU or category…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
         </div>
-      </Card>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" onClick={() => setLinksOpen(true)}><Link2 className="h-4 w-4" /> Link to Tally</Button>
+          <Button onClick={openCreate}><Plus className="h-4 w-4" /> New Rate</Button>
+        </div>
+      </div>
 
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton />
+        ) : loadError ? (
+          <LoadError bare what={`the ${kitLabel.toLowerCase()} rates`} error={loadError} onRetry={fetchItems} />
         ) : items.length === 0 ? (
-          <EmptyState icon={Tags} title="No rates yet" description={`Add ${kitType} rates so execs can build kits.`} />
+          search ? (
+            <EmptyState icon={Search} title="No matching rate" description="Try another name, SKU or category.">
+              <Button variant="outline" onClick={() => { setSearch(''); setPage(1); }}>Clear search</Button>
+            </EmptyState>
+          ) : (
+            <EmptyState icon={Tags} title="No rates yet" description={`Add ${kitType} rates so execs can build kits.`} />
+          )
         ) : (
           <>
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10 px-2 lg:hidden" />
-                  <TableHead>Product</TableHead>
+                  <TableHead className="pl-5">Product</TableHead>
                   <TableHead className="hidden sm:table-cell">SKU</TableHead>
                   <TableHead className="text-right">MRP</TableHead>
                   {!isB2c && <TableHead className="text-right">Net</TableHead>}
                   {isDistributor && <TableHead className="text-right hidden md:table-cell">Margin</TableHead>}
                   {!isB2c && <TableHead className="text-right hidden lg:table-cell">GST</TableHead>}
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-24" />
+                  <TableHead className="w-24 pr-5"><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -176,25 +199,41 @@ export default function RateMaster() {
                     <Fragment key={p._id}>
                       <TableRow>
                         <TableCell className="px-2 lg:hidden">
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" onClick={() => toggleRow(p._id)} aria-expanded={isExpanded}>
+                          <Button
+                            type="button" variant="ghost" size="icon" className="h-8 w-8"
+                            aria-label={isExpanded ? 'Hide details' : 'Show details'}
+                            onClick={() => toggleRow(p._id)} aria-expanded={isExpanded}
+                          >
                             <ExpandIcon className="h-4 w-4" />
                           </Button>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="pl-5">
                           <p className="font-medium">{p.productName}</p>
                           <p className="text-xs text-muted-foreground">{p.packSize} {p.category ? `· ${p.category}` : ''}</p>
                         </TableCell>
-                        <TableCell className="hidden sm:table-cell font-mono text-xs">{p.sku}</TableCell>
+                        <TableCell className="hidden sm:table-cell font-mono text-xs text-muted-foreground">{p.sku}</TableCell>
                         <TableCell className="text-right tabular-nums">{formatCurrency(p.mrp)}</TableCell>
                         {!isB2c && <TableCell className="text-right tabular-nums font-medium">{formatCurrency(p.netRate)}</TableCell>}
                         {isDistributor && <TableCell className="text-right tabular-nums hidden md:table-cell">{p.suggestiveMargin || 0}%</TableCell>}
                         {!isB2c && <TableCell className="text-right tabular-nums hidden lg:table-cell">{p.gst}%</TableCell>}
                         <TableCell><Badge variant={p.isActive ? 'secondary' : 'outline'}>{p.isActive ? 'Active' : 'Inactive'}</Badge></TableCell>
-                        <TableCell>
-                          <div className="flex gap-1 justify-end">
-                            <Button variant="ghost" size="icon" onClick={() => openEdit(p)}><Pencil className="h-4 w-4" /></Button>
+                        <TableCell className="pr-5">
+                          <div className="flex justify-end gap-1">
+                            <Button
+                              variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                              aria-label={`Edit ${p.productName}`} title="Edit"
+                              onClick={() => openEdit(p)}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
                             {p.isActive && (
-                              <Button variant="ghost" size="icon" className="text-destructive" onClick={() => setDeleting(p)}><Trash2 className="h-4 w-4" /></Button>
+                              <Button
+                                variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                aria-label={`Deactivate ${p.productName}`} title="Deactivate"
+                                onClick={() => setDeleting(p)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
                             )}
                           </div>
                         </TableCell>
@@ -203,9 +242,9 @@ export default function RateMaster() {
                         <TableRow className="bg-muted/25 hover:bg-muted/25 lg:hidden">
                           <TableCell colSpan={9} className="px-4 py-3">
                             <dl className="grid gap-3 text-sm grid-cols-2 sm:grid-cols-4">
-                              {!isB2c && <div><dt className="text-xs uppercase text-muted-foreground">GST</dt><dd className="mt-1 font-medium">{p.gst}%</dd></div>}
-                              {isDistributor && <div><dt className="text-xs uppercase text-muted-foreground">Margin</dt><dd className="mt-1 font-medium">{p.suggestiveMargin || 0}%</dd></div>}
-                              <div><dt className="text-xs uppercase text-muted-foreground">SKU</dt><dd className="mt-1 font-mono text-xs">{p.sku}</dd></div>
+                              {!isB2c && <div><dt className="eyebrow">GST</dt><dd className="mt-1 font-medium">{p.gst}%</dd></div>}
+                              {isDistributor && <div><dt className="eyebrow">Margin</dt><dd className="mt-1 font-medium">{p.suggestiveMargin || 0}%</dd></div>}
+                              <div><dt className="eyebrow">SKU</dt><dd className="mt-1 font-mono text-xs">{p.sku}</dd></div>
                             </dl>
                           </TableCell>
                         </TableRow>
@@ -223,51 +262,51 @@ export default function RateMaster() {
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{editing ? 'Edit Rate' : 'New Rate'} · {isDistributor ? 'Distributor' : isB2c ? 'B2C (MRP)' : 'Institutional'}</DialogTitle>
+            <DialogTitle>{editing ? 'Edit Rate' : 'New Rate'} · {kitLabel}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label>SKU *</Label>
-                <Input {...register('sku')} disabled={Boolean(editing)} />
+                <Label htmlFor="rate-sku">SKU *</Label>
+                <Input id="rate-sku" {...register('sku')} disabled={Boolean(editing)} />
                 {errors.sku && <p className="text-sm text-destructive">{errors.sku.message}</p>}
               </div>
               <div className="space-y-2">
-                <Label>Product name *</Label>
-                <Input {...register('productName')} />
+                <Label htmlFor="rate-name">Product name *</Label>
+                <Input id="rate-name" {...register('productName')} />
                 {errors.productName && <p className="text-sm text-destructive">{errors.productName.message}</p>}
               </div>
               <div className="space-y-2">
-                <Label>Pack size</Label>
-                <Input placeholder="e.g. 100g" {...register('packSize')} />
+                <Label htmlFor="rate-pack">Pack size</Label>
+                <Input id="rate-pack" placeholder="e.g. 100g" {...register('packSize')} />
               </div>
               <div className="space-y-2">
-                <Label>Category</Label>
-                <Input placeholder="e.g. Biscuits" {...register('category')} />
+                <Label htmlFor="rate-category">Category</Label>
+                <Input id="rate-category" placeholder="e.g. Biscuits" {...register('category')} />
               </div>
               <div className="space-y-2">
-                <Label>MRP (₹) *</Label>
-                <Input type="number" step="any" min="0" {...register('mrp')} />
+                <Label htmlFor="rate-mrp">MRP (₹) *</Label>
+                <Input id="rate-mrp" type="number" step="any" min="0" {...register('mrp')} />
                 {errors.mrp && <p className="text-sm text-destructive">{errors.mrp.message}</p>}
               </div>
               {!isB2c && (
                 <div className="space-y-2">
-                  <Label>Net rate (₹) *</Label>
-                  <Input type="number" step="any" min="0" {...register('netRate')} />
+                  <Label htmlFor="rate-net">Net rate (₹) *</Label>
+                  <Input id="rate-net" type="number" step="any" min="0" {...register('netRate')} />
                   {errors.netRate && <p className="text-sm text-destructive">{errors.netRate.message}</p>}
                 </div>
               )}
               {!isB2c && (
                 <div className="space-y-2">
-                  <Label>GST % *</Label>
-                  <Input type="number" step="any" min="0" max="100" {...register('gst')} />
+                  <Label htmlFor="rate-gst">GST % *</Label>
+                  <Input id="rate-gst" type="number" step="any" min="0" max="100" {...register('gst')} />
                   {errors.gst && <p className="text-sm text-destructive">{errors.gst.message}</p>}
                 </div>
               )}
               {isDistributor && (
                 <div className="space-y-2">
-                  <Label>Suggestive margin %</Label>
-                  <Input type="number" step="any" min="0" max="100" {...register('suggestiveMargin')} />
+                  <Label htmlFor="rate-margin">Suggestive margin %</Label>
+                  <Input id="rate-margin" type="number" step="any" min="0" max="100" {...register('suggestiveMargin')} />
                 </div>
               )}
             </div>

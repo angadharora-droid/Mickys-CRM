@@ -11,6 +11,7 @@ import { formatBytes } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import FilePreviewDialog from '@/components/shared/FilePreviewDialog';
 import CityCombobox from '@/components/shared/CityCombobox';
+import { ActionBar, BackLink } from '@/components/plant/PlantBits';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -257,11 +258,12 @@ export default function LeadCreate() {
 
   return (
     <div className="max-w-4xl">
-      <PageHeader title="New Lead" description="Capture client details — you'll pick a kit and generate it next" />
+      <BackLink to="/leads">Leads &amp; Kits</BackLink>
+      <PageHeader showTitle title="New Lead" description="Capture client details — you'll pick a kit and generate it next" />
 
       <form className="space-y-6" onSubmit={handleSubmit(onSubmit, onInvalid)}>
         <Card>
-          <CardHeader><CardTitle className="text-base flex items-center gap-2"><Contact className="h-4 w-4" /> Contact Details</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base font-semibold flex items-center gap-2"><Contact className="h-4 w-4 text-muted-foreground" /> Contact Details</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Client / Business name" required error={errors.businessName}>
               <div className="relative">
@@ -316,7 +318,7 @@ export default function LeadCreate() {
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="text-base flex items-center gap-2"><MapPin className="h-4 w-4" /> Business Info</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base font-semibold flex items-center gap-2"><MapPin className="h-4 w-4 text-muted-foreground" /> Business Info</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="City" required error={errors.city}>
               <Controller
@@ -359,7 +361,7 @@ export default function LeadCreate() {
         </Card>
 
         <Card>
-          <CardHeader><CardTitle className="text-base flex items-center gap-2"><Tag className="h-4 w-4" /> CRM Metadata</CardTitle></CardHeader>
+          <CardHeader><CardTitle className="text-base font-semibold flex items-center gap-2"><Tag className="h-4 w-4 text-muted-foreground" /> CRM Metadata</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Assigned to">
               <Input value={user.name} disabled />
@@ -409,8 +411,8 @@ export default function LeadCreate() {
 
         <Card>
           <CardHeader>
-            <CardTitle className="text-base flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2"><Paperclip className="h-4 w-4" /> Attachments</span>
+            <CardTitle className="text-base font-semibold flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2"><Paperclip className="h-4 w-4 text-muted-foreground" /> Attachments</span>
               <Button type="button" size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
                 <Upload className="h-4 w-4" /> Add files
               </Button>
@@ -456,13 +458,14 @@ export default function LeadCreate() {
           </CardContent>
         </Card>
 
-        <div className="flex flex-col-reverse sm:flex-row justify-end gap-3">
+        {/* Stays in reach at the bottom of the screen, so saving never needs a scroll. */}
+        <ActionBar note="Fields marked * are required. You pick the kit on the next screen.">
           <Button type="button" variant="outline" onClick={() => navigate(-1)} disabled={submitting}>Cancel</Button>
           <Button type="submit" disabled={submitting}>
             {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <UserPlus className="h-4 w-4" />}
             Save lead & continue
           </Button>
-        </div>
+        </ActionBar>
       </form>
 
       <FilePreviewDialog file={attPreview} onOpenChange={closePreview} />

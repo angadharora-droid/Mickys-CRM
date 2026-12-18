@@ -28,6 +28,8 @@ import StageControl from '@/components/leads/StageControl';
 import SamplesFeedbackCard from '@/components/leads/SamplesFeedbackCard';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import FilePreviewDialog from '@/components/shared/FilePreviewDialog';
+import LoadError from '@/components/shared/LoadError';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -45,7 +47,7 @@ import {
   AlertTriangle, ArrowLeft, Boxes, Building2, Ship, Store, Sparkles, Eye, EyeOff, Lock, Pencil, ExternalLink,
   MessageSquare, CalendarCheck, Paperclip, Upload, Image as ImageIcon, Target,
   ClipboardList, Plus, History, UserCog, UserCheck, X, NotebookPen, Phone, MapPin,
-  Trophy, ChevronDown, ChevronUp,
+  Trophy, ChevronDown, ChevronUp, Check,
 } from 'lucide-react';
 import ExportKitStep, { exportDraftOf } from './ExportKitStep';
 import CityCombobox from '@/components/shared/CityCombobox';
@@ -62,19 +64,21 @@ const visitTypeLabel = (type) => (type === 'call' ? 'Call' : 'Field visit');
 /** Two-way toggle between a field visit and a call, shared by the add and edit forms. */
 function VisitTypeToggle({ value, onChange, disabled }) {
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
       {VISIT_TYPES.map(({ value: type, label, icon: Icon }) => (
-        <Button
+        <button
           key={type}
           type="button"
-          size="sm"
-          variant={value === type ? 'default' : 'outline'}
           aria-pressed={value === type}
           disabled={disabled}
           onClick={() => onChange(type)}
+          className={cn(
+            'inline-flex min-h-8 items-center justify-center gap-2 rounded-md px-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50',
+            value === type ? 'bg-card text-primary shadow-soft' : 'text-muted-foreground hover:text-foreground'
+          )}
         >
           <Icon className="h-4 w-4" /> {label}
-        </Button>
+        </button>
       ))}
     </div>
   );
@@ -150,28 +154,32 @@ function deriveLine(r) {
   return { net, valid, aboveMrp, deviation, netInclGst, error: !valid || aboveMrp, basic, dsp, dlp, marginDsp, marginMrp, dlpExact, vsDlp, vsDsp, vsMrp };
 }
 
+/** The kit's five steps: a tick on the ones done, a ring on the next one. */
 function Stepper({ status }) {
   const idx = LEAD_STATUSES.indexOf(status);
   return (
-    <div className="flex items-center gap-1 overflow-x-auto pb-1">
+    <ol className="flex items-center gap-1 overflow-x-auto pb-1" aria-label="Kit steps">
       {STEPS.map((label, i) => {
         const done = i <= idx;
         const active = i === idx + 1;
         return (
-          <div key={label} className="flex items-center gap-1 shrink-0">
+          <li key={label} className="flex items-center gap-1 shrink-0" aria-current={active ? 'step' : undefined}>
             <div className={cn(
               'flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium',
-              done ? 'bg-primary text-primary-foreground' : active ? 'bg-gold/20 text-foreground ring-1 ring-gold' : 'bg-muted text-muted-foreground'
+              done ? 'bg-primary/10 text-primary' : active ? 'bg-card text-foreground ring-1 ring-primary/50' : 'bg-muted text-muted-foreground'
             )}>
-              <span className={cn('flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold',
-                done ? 'bg-primary-foreground/20' : 'bg-foreground/10')}>{i + 1}</span>
+              <span className={cn('flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-semibold',
+                done ? 'bg-primary text-primary-foreground' : 'bg-foreground/10')}>
+                {done ? <Check className="h-3 w-3" aria-label="done" /> : i + 1}
+              </span>
               {label}
+              {active && <span className="text-[10px] font-semibold uppercase tracking-wide text-primary">Next</span>}
             </div>
-            {i < STEPS.length - 1 && <span className="text-muted-foreground">→</span>}
-          </div>
+            {i < STEPS.length - 1 && <span className="text-muted-foreground" aria-hidden="true">→</span>}
+          </li>
         );
       })}
-    </div>
+    </ol>
   );
 }
 
@@ -191,6 +199,7 @@ export default function LeadDetail() {
 
   const [lead, setLead] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [action, setAction] = useState('');
   const [step3Tab, setStep3Tab] = useState('rates');
   const [rates, setRates] = useState([]);
@@ -249,13 +258,14 @@ export default function LeadDetail() {
     try {
       const { data } = await api.get(`/leads/${id}`);
       setLead(data.data);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
-      navigate('/leads');
+      // Said on the page, with Try again and the way back — not a bounce to the list.
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
-  }, [id, navigate]);
+  }, [id]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -330,10 +340,37 @@ export default function LeadDetail() {
     setEditingClient(false);
   }, [lead?.updatedAt, lead?._id, lead?.kitType]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // "← Back" to wherever the lead was opened from (see goBack).
+  const backLink = (
+    <button
+      type="button"
+      onClick={goBack}
+      className="mb-3 inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+    >
+      <ArrowLeft className="h-4 w-4" /> Back
+    </button>
+  );
+
   if (loading || !lead) {
+    if (!loading && loadError) {
+      return (
+        <div>
+          {backLink}
+          <LoadError what="this lead" error={loadError} onRetry={load} />
+        </div>
+      );
+    }
     return (
-      <div className="flex items-center justify-center py-24 text-muted-foreground">
-        <Loader2 className="h-6 w-6 animate-spin mr-2" /> Loading lead…
+      <div className="space-y-6" aria-busy="true" aria-label="Loading lead">
+        {backLink}
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-72" />
+          <Skeleton className="h-4 w-40" />
+        </div>
+        <Skeleton className="h-8 w-full max-w-2xl" />
+        <Skeleton className="h-14 w-full" />
+        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-40 w-full" />
       </div>
     );
   }
@@ -815,55 +852,69 @@ export default function LeadDetail() {
     });
   };
 
+  // The one filled button on the page: the kit's next step. Unlocked → confirm
+  // the rates (or the export shipment); confirmed but never built → generate;
+  // built (and so locked) → send it; delivered → appoint the customer.
+  const hasFiles = lead.generatedFiles?.length > 0;
+  const mainAction = !hasKit ? ''
+    : locked ? (lead.status === 'delivered' ? 'appoint' : 'send')
+      // Export confirms inside ExportKitStep, whose Confirm button stays filled.
+      : ratesEdited && !hasFiles && !isExport ? 'generate'
+        : 'confirm';
+  const mainVariant = (key) => (mainAction === key ? 'default' : 'outline');
+
   return (
     <div className="space-y-6">
-      <PageHeader title={lead.businessName} description={`Ref ${lead.refNumber}`}>
-        <Button variant="outline" onClick={goBack}><ArrowLeft className="h-4 w-4" /> Back</Button>
-        <Button variant="outline" className="text-destructive" onClick={() => setConfirmDelete(true)}>
-          <Trash2 className="h-4 w-4" /> Delete
-        </Button>
-      </PageHeader>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <StageBadge stage={lead.stage} />
-        <ScoreBadge score={lead.scoreCard?.total ?? lead.score ?? 0} scale={lead.scoreCard?.scale} />
-        <Button
-          variant="outline" size="sm" className="h-7 px-2 text-xs"
-          onClick={() => setScorePanelOpen((o) => !o)}
-          aria-expanded={scorePanelOpen}
-        >
-          <Trophy className="h-3.5 w-3.5" />
-          {scorePanelOpen ? 'Hide funnel & score card' : 'Funnel & score card'}
-          {scorePanelOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </Button>
-        <StatusBadge status={lead.status} />
-        {hasKit && <Badge variant="outline">{KIT_TYPE_LABELS[lead.kitType]}</Badge>}
-        <Badge variant="secondary">{lead.businessType}</Badge>
-        {locked && (
-          <Badge className="bg-slate-200 text-slate-700 hover:bg-slate-200">
-            <Lock className="h-3 w-3" /> Locked
-          </Badge>
-        )}
-        {editedAfterGen && (
-          <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
-            <AlertTriangle className="h-3 w-3" /> Edited after generation
-          </Badge>
-        )}
-        <span className="text-sm text-muted-foreground">Owner: {lead.assignedExecId?.name || '—'}</span>
-        {lead.createdBy?.name && lead.createdBy?._id !== (lead.assignedExecId?._id || '') && (
-          <span className="text-sm text-muted-foreground">· Created by: {lead.createdBy.name}</span>
-        )}
-        {isAdmin && (
-          <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={openReassign}>
-            <UserCog className="h-3.5 w-3.5" /> Reassign
+      <div>
+        {backLink}
+        <PageHeader showTitle title={lead.businessName} description={`Ref ${lead.refNumber}`}>
+          <Button variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setConfirmDelete(true)}>
+            <Trash2 className="h-4 w-4" /> Delete
           </Button>
-        )}
-        <Button variant="outline" size="sm" className="ml-auto" onClick={() => setHistoryOpen(true)}>
-          <History className="h-4 w-4" /> History
-          {crmHistory.length > 0 && (
-            <span className="ml-1 rounded-full bg-muted px-1.5 text-xs font-semibold">{crmHistory.length}</span>
+        </PageHeader>
+
+        {/* What the lead is at a glance: stage, score, kit status, owner. */}
+        <div className="-mt-2 flex flex-wrap items-center gap-3">
+          <StageBadge stage={lead.stage} />
+          <ScoreBadge score={lead.scoreCard?.total ?? lead.score ?? 0} scale={lead.scoreCard?.scale} />
+          <Button
+            variant="outline" size="sm" className="h-7 px-2 text-xs"
+            onClick={() => setScorePanelOpen((o) => !o)}
+            aria-expanded={scorePanelOpen}
+          >
+            <Trophy className="h-3.5 w-3.5" />
+            {scorePanelOpen ? 'Hide funnel & score card' : 'Funnel & score card'}
+            {scorePanelOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </Button>
+          <StatusBadge status={lead.status} />
+          {hasKit && <Badge variant="outline">{KIT_TYPE_LABELS[lead.kitType]}</Badge>}
+          <Badge variant="secondary">{lead.businessType}</Badge>
+          {locked && (
+            <Badge className="bg-slate-200 text-slate-700 hover:bg-slate-200">
+              <Lock className="h-3 w-3" /> Locked
+            </Badge>
           )}
-        </Button>
+          {editedAfterGen && (
+            <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100">
+              <AlertTriangle className="h-3 w-3" /> Edited after generation
+            </Badge>
+          )}
+          <span className="text-sm text-muted-foreground">Owner: {lead.assignedExecId?.name || '—'}</span>
+          {lead.createdBy?.name && lead.createdBy?._id !== (lead.assignedExecId?._id || '') && (
+            <span className="text-sm text-muted-foreground">· Created by: {lead.createdBy.name}</span>
+          )}
+          {isAdmin && (
+            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={openReassign}>
+              <UserCog className="h-3.5 w-3.5" /> Reassign
+            </Button>
+          )}
+          <Button variant="outline" size="sm" className="ml-auto" onClick={() => setHistoryOpen(true)}>
+            <History className="h-4 w-4" /> History
+            {crmHistory.length > 0 && (
+              <span className="ml-1 rounded-full bg-muted px-1.5 text-xs font-semibold">{crmHistory.length}</span>
+            )}
+          </Button>
+        </div>
       </div>
 
       {/* Admin: hand the lead to any team member (admin / exec / PR manager) */}
@@ -905,10 +956,10 @@ export default function LeadDetail() {
 
       {/* Lock banner — kit is generated; editing is frozen until unlocked. */}
       {locked && (
-        <Card className="border-amber-300 bg-amber-50/60">
+        <Card className="border-amber-200 bg-amber-50/50 shadow-none dark:border-amber-900 dark:bg-amber-950/30">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
                 <Lock className="h-4 w-4" />
               </span>
               <div>
@@ -919,7 +970,7 @@ export default function LeadDetail() {
                 </p>
               </div>
             </div>
-            <Button onClick={unlock} disabled={action === 'unlock'}>
+            <Button variant="outline" onClick={unlock} disabled={action === 'unlock'}>
               {action === 'unlock' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
               Edit
             </Button>
@@ -930,10 +981,10 @@ export default function LeadDetail() {
       {/* Kit delivered → the lead can be appointed as a rate-frozen customer
           in the Sales Order module (admin + sales execs). */}
       {lead.status === 'delivered' && user?.role !== 'pr_manager' && hasModule(user, MODULES.SALES_ORDERS) && (
-        <Card className="border-emerald-300 bg-emerald-50/60">
+        <Card className="border-emerald-200 bg-emerald-50/50 shadow-none dark:border-emerald-900 dark:bg-emerald-950/30">
           <CardContent className="flex flex-wrap items-center justify-between gap-3 py-4">
             <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
                 <CheckCircle2 className="h-4 w-4" />
               </span>
               <div>
@@ -943,7 +994,7 @@ export default function LeadDetail() {
                 </p>
               </div>
             </div>
-            <Button onClick={() => navigate(`/sales/customers/new?lead=${lead._id}`)}>
+            <Button variant={mainVariant('appoint')} onClick={() => navigate(`/sales/customers/new?lead=${lead._id}`)}>
               <UserCheck className="h-4 w-4" /> Appoint as Customer
             </Button>
           </CardContent>
@@ -952,7 +1003,7 @@ export default function LeadDetail() {
 
       {/* Out-of-sync warning once an unlocked lead has been edited post-generation. */}
       {!locked && editedAfterGen && (
-        <Card className="border-amber-300 bg-amber-50/60">
+        <Card className="border-amber-200 bg-amber-50/50 shadow-none dark:border-amber-900 dark:bg-amber-950/30">
           <CardContent className="flex items-center gap-3 py-3 text-sm">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
             <span>
@@ -965,7 +1016,7 @@ export default function LeadDetail() {
 
       {/* Incomplete-details banner: optional fields still blank on this lead. */}
       {missingDetails.length > 0 && (
-        <Card className="border-sky-300 bg-sky-50/60">
+        <Card className="border-sky-200 bg-sky-50/50 shadow-none dark:border-sky-900 dark:bg-sky-950/30">
           <CardContent className="flex flex-wrap items-center gap-2 py-3 text-sm">
             <ClipboardList className="h-4 w-4 shrink-0 text-sky-600" />
             <span className="font-medium">Still left to fill in:</span>
@@ -999,8 +1050,8 @@ export default function LeadDetail() {
                 <Pencil className="h-4 w-4" /> Edit details
               </Button>
             ) : (
-              <span className="text-xs font-normal text-muted-foreground">
-                🔒 Unlock the kit to edit
+              <span className="inline-flex items-center gap-1 text-xs font-normal text-muted-foreground">
+                <Lock className="h-3.5 w-3.5" /> Unlock the kit to edit
               </span>
             )}
           </CardTitle>
@@ -1070,8 +1121,8 @@ export default function LeadDetail() {
                 </div>
               </div>
               <div className="flex justify-end gap-2">
-                <Button variant="outline" onClick={() => setEditingClient(false)} disabled={action === 'client'}>Cancel</Button>
-                <Button onClick={saveClient} disabled={!clientValid || action === 'client'}>
+                <Button variant="ghost" onClick={() => setEditingClient(false)} disabled={action === 'client'}>Cancel</Button>
+                <Button variant="outline" onClick={saveClient} disabled={!clientValid || action === 'client'}>
                   {action === 'client' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                   Save details
                 </Button>
@@ -1148,7 +1199,7 @@ export default function LeadDetail() {
                     <div className="flex shrink-0 items-center gap-1">
                       {editing ? (
                         <>
-                          <Button size="sm" onClick={renameAttachment} disabled={action === 'att-rename'}>
+                          <Button size="sm" variant="outline" onClick={renameAttachment} disabled={action === 'att-rename'}>
                             {action === 'att-rename'
                               ? <Loader2 className="h-4 w-4 animate-spin" />
                               : <CheckCircle2 className="h-4 w-4" />}
@@ -1278,6 +1329,7 @@ export default function LeadDetail() {
             <div className="flex justify-end">
               <Button
                 size="sm"
+                variant="outline"
                 onClick={addVisitReport}
                 disabled={!visitForm.note.trim() || !visitForm.visitDate || action === 'visit-add'}
               >
@@ -1316,11 +1368,12 @@ export default function LeadDetail() {
                           onChange={(e) => setVisitEdit((s) => ({ ...s, note: e.target.value }))}
                         />
                         <div className="flex justify-end gap-2">
-                          <Button size="sm" variant="outline" onClick={() => setVisitEdit(null)} disabled={action === 'visit-edit'}>
+                          <Button size="sm" variant="ghost" onClick={() => setVisitEdit(null)} disabled={action === 'visit-edit'}>
                             Cancel
                           </Button>
                           <Button
                             size="sm"
+                            variant="outline"
                             onClick={saveVisitEdit}
                             disabled={!visitEdit.note.trim() || !visitEdit.visitDate || action === 'visit-edit'}
                           >
@@ -1446,7 +1499,7 @@ export default function LeadDetail() {
                 onChange={(e) => setFollowUpForm((f) => ({ ...f, note: e.target.value }))}
               />
             </div>
-            <Button onClick={saveCrmMeta} disabled={action === 'crm-meta'}>
+            <Button variant="outline" onClick={saveCrmMeta} disabled={action === 'crm-meta'}>
               {action === 'crm-meta' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
               Save
             </Button>
@@ -1502,7 +1555,7 @@ export default function LeadDetail() {
                   onChange={(e) => setInstructionDraft(e.target.value)}
                 />
                 <div className="flex justify-end">
-                  <Button size="sm" onClick={addInstruction} disabled={!instructionDraft.trim() || action === 'instr-add'}>
+                  <Button size="sm" variant="outline" onClick={addInstruction} disabled={!instructionDraft.trim() || action === 'instr-add'}>
                     {action === 'instr-add' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
                     Add instruction
                   </Button>
@@ -1582,13 +1635,13 @@ export default function LeadDetail() {
               <div className="flex justify-end gap-2">
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   onClick={() => { setNoteDraft(savedNote); setEditingNote(false); }}
                   disabled={action === 'note-add'}
                 >
                   Cancel
                 </Button>
-                <Button size="sm" onClick={saveInternalNote} disabled={!noteDraft.trim() || action === 'note-add'}>
+                <Button size="sm" variant="outline" onClick={saveInternalNote} disabled={!noteDraft.trim() || action === 'note-add'}>
                   {action === 'note-add' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                   Save note
                 </Button>
@@ -1653,14 +1706,20 @@ export default function LeadDetail() {
                   type="button"
                   disabled={locked || action === 'kit'}
                   onClick={() => onPickKit(type)}
+                  aria-pressed={lead.kitType === type}
                   className={cn(
-                    'text-left rounded-xl border-2 p-5 transition-all hover:shadow-lifted disabled:opacity-60',
-                    lead.kitType === type ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'
+                    'text-left rounded-xl border p-5 transition-colors disabled:opacity-60',
+                    lead.kitType === type ? 'border-primary ring-1 ring-primary/40 bg-primary/5' : 'border-border hover:border-primary/50 hover:bg-muted/40'
                   )}
                 >
                   <div className="flex items-center gap-3 mb-3">
-                    <Icon className="h-7 w-7 text-primary" />
+                    <Icon className="h-5 w-5 text-muted-foreground" />
                     <span className="font-semibold">{KIT_TYPE_LABELS[type]}</span>
+                    {lead.kitType === type && (
+                      <Badge variant="outline" className="ml-auto gap-1 text-[10px]">
+                        <Check className="h-3 w-3" /> Current
+                      </Badge>
+                    )}
                   </div>
                   <ul className="space-y-1.5">
                     {KIT_DOCS[type].map((d) => (
@@ -1755,7 +1814,7 @@ export default function LeadDetail() {
                       />
                       <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">%</span>
                     </div>
-                    <Button type="button" size="sm" onClick={applyBulkDiscount} disabled={locked || bulkDiscount === ''}>
+                    <Button type="button" size="sm" variant="outline" onClick={applyBulkDiscount} disabled={locked || bulkDiscount === ''}>
                       Apply to all
                     </Button>
                   </div>
@@ -1921,7 +1980,7 @@ export default function LeadDetail() {
                   <p className="text-xs text-muted-foreground">
                     {includedRates.length} of {rates.length} products included. Excluded products will not appear in generated PDFs.
                   </p>
-                  <Button onClick={confirmRates} disabled={locked || anyError || action === 'rates'}>
+                  <Button variant={mainVariant('confirm')} onClick={confirmRates} disabled={locked || anyError || action === 'rates'}>
                     {action === 'rates' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                     Confirm rates &amp; generate kit
                   </Button>
@@ -1935,10 +1994,10 @@ export default function LeadDetail() {
                   <div className="overflow-x-auto rounded-md border">
                     <Table>
                       <TableHeader>
-                        <TableRow className="bg-primary hover:bg-primary">
-                          <TableHead className="w-12 text-primary-foreground">Sr.</TableHead>
-                          <TableHead className="w-56 text-primary-foreground">Particulars</TableHead>
-                          <TableHead className="min-w-[360px] text-primary-foreground">Terms &amp; Conditions</TableHead>
+                        <TableRow className="bg-muted/60 hover:bg-muted/60">
+                          <TableHead className="w-12">Sr.</TableHead>
+                          <TableHead className="w-56">Particulars</TableHead>
+                          <TableHead className="min-w-[360px]">Terms &amp; Conditions</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -1981,11 +2040,11 @@ export default function LeadDetail() {
           </Tabs>
           {!locked && termsDirty && (
             <CardContent className="border-t pt-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50/60 px-4 py-3">
-                <p className="text-sm font-medium text-amber-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/50 px-4 py-3 dark:border-amber-900 dark:bg-amber-950/30">
+                <p className="text-sm font-medium text-amber-800 dark:text-amber-200">
                   You have unsaved changes to the terms &amp; conditions.
                 </p>
-                <Button onClick={saveTerms} disabled={action === 'save-terms'}>
+                <Button variant="outline" size="sm" onClick={saveTerms} disabled={action === 'save-terms'}>
                   {action === 'save-terms' ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
                   Save{lead.generatedFiles?.length ? ' & update kit' : ''}
                 </Button>
@@ -2011,7 +2070,7 @@ export default function LeadDetail() {
                   Edit to regenerate
                 </Button>
               ) : (
-                <Button onClick={generate} disabled={action === 'generate'}>
+                <Button variant={mainVariant('generate')} onClick={generate} disabled={action === 'generate'}>
                   {action === 'generate' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Package className="h-4 w-4" />}
                   {lead.generatedFiles?.length ? 'Regenerate kit' : 'Generate kit'}
                 </Button>
@@ -2118,7 +2177,7 @@ export default function LeadDetail() {
                 )
               )}
               <div className="flex flex-wrap items-center gap-3">
-                <Button onClick={sendEmail} disabled={action === 'email'}>
+                <Button variant={mainVariant('send')} onClick={sendEmail} disabled={action === 'email'}>
                   {action === 'email' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
                   Send kit email
                 </Button>
@@ -2161,7 +2220,7 @@ export default function LeadDetail() {
 
       {/* History / audit */}
       <Card>
-        <CardHeader className="pb-3"><CardTitle className="text-base flex items-center gap-2"><Sparkles className="h-4 w-4" /> Activity & Audit</CardTitle></CardHeader>
+        <CardHeader className="pb-3"><CardTitle className="text-base font-semibold flex items-center gap-2"><Sparkles className="h-4 w-4 text-muted-foreground" /> Activity & Audit</CardTitle></CardHeader>
         <CardContent className="grid gap-6 md:grid-cols-2">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">Pipeline history</p>

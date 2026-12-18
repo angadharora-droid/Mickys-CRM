@@ -10,7 +10,10 @@ import StageBadge from '@/components/shared/StageBadge';
 import ScoreBadge from '@/components/shared/ScoreBadge';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
+import StatTile from '@/components/shared/StatTile';
 import TableSkeleton from '@/components/shared/TableSkeleton';
+import { Segmented } from '@/components/plant/PlantBits';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -123,10 +126,12 @@ export default function LeadTracker() {
   const [owners, setOwners] = useState([]);
   const [daily, setDaily] = useState([]);
   const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryError, setSummaryError] = useState('');
 
   const [leads, setLeads] = useState([]);
   const [meta, setMeta] = useState(null);
   const [leadsLoading, setLeadsLoading] = useState(true);
+  const [leadsError, setLeadsError] = useState('');
   const [reportLoading, setReportLoading] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
   const [reportLeads, setReportLeads] = useState([]);
@@ -147,8 +152,10 @@ export default function LeadTracker() {
       const { data } = await api.get('/dashboard/lead-tracker', { params });
       setOwners(data.data.owners || []);
       setDaily(data.data.daily || []);
+      setSummaryError('');
     } catch (err) {
-      toast.error(apiError(err));
+      // Shown in place of the chart and the owner table, never as "no leads".
+      setSummaryError(apiError(err));
     } finally {
       setSummaryLoading(false);
     }
@@ -167,8 +174,9 @@ export default function LeadTracker() {
       const { data } = await api.get('/leads', { params });
       setLeads(data.data);
       setMeta(data.meta);
+      setLeadsError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setLeadsError(apiError(err));
     } finally {
       setLeadsLoading(false);
     }
@@ -179,6 +187,21 @@ export default function LeadTracker() {
   const totalLeads = useMemo(() => owners.reduce((a, c) => a + c.total, 0), [owners]);
   const hasFilter = ownerId !== ALL || status !== ALL;
   const rangeLabel = from || to ? `${from || 'Start'} to ${to || 'Today'}` : 'All time';
+  const summaryFailed = Boolean(summaryError) && !summaryLoading;
+
+  // Which quick range the dates match, so its button shows as chosen ('' = dates typed by hand).
+  const activePreset = (() => {
+    if (!from && !to) return 'all';
+    const now = new Date();
+    const today = isoDay(now);
+    if (to !== today) return '';
+    const back = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return isoDay(d); };
+    if (from === today) return 'today';
+    if (from === back(6)) return '7d';
+    if (from === back(29)) return '30d';
+    if (from === isoDay(new Date(now.getFullYear(), now.getMonth(), 1))) return 'month';
+    return '';
+  })();
 
   const selectOwner = (id) => {
     setOwnerId((cur) => (cur === id ? ALL : id));
@@ -303,45 +326,46 @@ export default function LeadTracker() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Lead Tracker" description="Who owns how many leads, their status and dates">
-        <Button type="button" variant="outline" onClick={previewReport} disabled={Boolean(reportLoading)}>
-          {reportLoading === 'preview' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
-          Preview
-        </Button>
-        <Button type="button" onClick={downloadReport} disabled={Boolean(reportLoading)}>
-          {reportLoading === 'download' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-          Download report
-        </Button>
-      </PageHeader>
+      <PageHeader title="Lead Tracker" />
 
-      {/* Date range filter */}
-      <Card>
-        <CardContent className="py-4">
-          <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">From</label>
-              <Input type="date" value={from} max={to || undefined} className="w-[150px]"
-                onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
-            </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-muted-foreground">To</label>
-              <Input type="date" value={to} min={from || undefined} className="w-[150px]"
-                onChange={(e) => { setTo(e.target.value); setPage(1); }} />
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {DATE_PRESETS.map(([k, label]) => (
-                <Button key={k} type="button" variant="outline" size="sm" onClick={() => applyPreset(k)}>{label}</Button>
-              ))}
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      {/* First row: the period (a quick range or two dates) and the report. */}
+      <div className="workspace-toolbar">
+        <Segmented
+          aria-label="Period"
+          className="w-full sm:w-[29rem] [&_button]:whitespace-nowrap"
+          value={activePreset}
+          onChange={applyPreset}
+          options={DATE_PRESETS.map(([value, label]) => ({ value, label }))}
+        />
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Input type="date" aria-label="From" title="From" value={from} max={to || undefined} className="w-[140px]"
+            onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+          <span className="text-muted-foreground">to</span>
+          <Input type="date" aria-label="To" title="To" value={to} min={from || undefined} className="w-[140px]"
+            onChange={(e) => { setTo(e.target.value); setPage(1); }} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          <Button type="button" variant="outline" onClick={previewReport} disabled={Boolean(reportLoading)}>
+            {reportLoading === 'preview' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />}
+            Preview
+          </Button>
+          <Button type="button" onClick={downloadReport} disabled={Boolean(reportLoading)}>
+            {reportLoading === 'download' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+            Download report
+          </Button>
+        </div>
+      </div>
+
+      {summaryFailed && (
+        <LoadError what="the lead counts" error={summaryError} onRetry={fetchSummary} />
+      )}
 
       {/* Leads created per day */}
+      {!summaryFailed && (
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base flex items-center gap-2">
-            <CalendarDays className="h-4 w-4" /> Leads created per day
+          <CardTitle className="text-base font-semibold flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-muted-foreground" /> Leads created per day
           </CardTitle>
         </CardHeader>
         <CardContent className="h-64">
@@ -356,18 +380,20 @@ export default function LeadTracker() {
                 <XAxis dataKey="label" fontSize={11} tickLine={false} axisLine={false} interval="preserveStartEnd" />
                 <YAxis fontSize={11} allowDecimals={false} tickLine={false} axisLine={false} width={28} />
                 <Tooltip contentStyle={CHART_TOOLTIP_STYLE} />
-                <Bar dataKey="leads" fill={CHART_COLORS[0]} name="Leads" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="leads" fill={CHART_COLORS[0]} name="Leads" radius={[4, 4, 0, 0]} maxBarSize={48} />
               </BarChart>
             </ResponsiveContainer>
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Per-owner summary */}
+      {!summaryFailed && (
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base flex items-center gap-2">
-            <Users className="h-4 w-4" /> Leads by owner
+          <CardTitle className="text-base font-semibold flex items-center gap-2">
+            <Users className="h-4 w-4 text-muted-foreground" /> Leads by owner
             {!summaryLoading && (
               <span className="text-sm font-normal text-muted-foreground">· {totalLeads} leads total</span>
             )}
@@ -401,11 +427,13 @@ export default function LeadTracker() {
                       <TableRow
                         key={c.ownerId || 'unknown'}
                         className={cn('cursor-pointer', selected && 'bg-primary/5')}
+                        aria-selected={selected}
                         onClick={() => c.ownerId && selectOwner(c.ownerId)}
                       >
                         <TableCell>
                           <span className="font-medium">{c.name}</span>
                           {c.role && <Badge variant="outline" className="ml-2 text-[10px]">{ROLE_LABELS[c.role] || c.role}</Badge>}
+                          {selected && <span className="ml-2 text-xs font-medium text-primary">· shown below</span>}
                         </TableCell>
                         <TableCell className="text-right font-semibold">{c.total}</TableCell>
                         {STATUS_COLS.map(([k]) => (
@@ -440,16 +468,17 @@ export default function LeadTracker() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* Detailed leads with status + dates */}
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Lead details</CardTitle>
+          <CardTitle className="text-base font-semibold">Lead details</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 mb-4">
             <Select value={ownerId} onValueChange={(v) => { setOwnerId(v); setPage(1); }}>
-              <SelectTrigger><SelectValue placeholder="Owner" /></SelectTrigger>
+              <SelectTrigger aria-label="Owner"><SelectValue placeholder="Owner" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL}>All owners</SelectItem>
                 {owners.filter((c) => c.ownerId).map((c) => (
@@ -458,14 +487,14 @@ export default function LeadTracker() {
               </SelectContent>
             </Select>
             <Select value={status} onValueChange={(v) => { setStatus(v); setPage(1); }}>
-              <SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger>
+              <SelectTrigger aria-label="Status"><SelectValue placeholder="Status" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value={ALL}>All statuses</SelectItem>
                 {LEAD_STATUSES.map((s) => <SelectItem key={s} value={s}>{STATUS_LABELS[s]}</SelectItem>)}
               </SelectContent>
             </Select>
             {hasFilter && (
-              <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => { setOwnerId(ALL); setStatus(ALL); setPage(1); }}>
+              <Button variant="ghost" className="justify-self-start" onClick={() => { setOwnerId(ALL); setStatus(ALL); setPage(1); }}>
                 <FilterX className="h-4 w-4" /> Clear
               </Button>
             )}
@@ -473,6 +502,8 @@ export default function LeadTracker() {
 
           {leadsLoading ? (
             <TableSkeleton />
+          ) : leadsError ? (
+            <LoadError bare what="the lead details" error={leadsError} onRetry={fetchLeads} />
           ) : leads.length === 0 ? (
             <EmptyState icon={Contact} title="No leads found" description={hasFilter ? 'Try adjusting the filters.' : 'No leads have been created yet.'} />
           ) : (
@@ -526,24 +557,9 @@ export default function LeadTracker() {
           </DialogHeader>
           <div className="space-y-5">
             <div className="grid gap-3 sm:grid-cols-3">
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Total leads</p>
-                  <p className="mt-1 text-2xl font-semibold">{totalLeads}</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Owners</p>
-                  <p className="mt-1 text-2xl font-semibold">{owners.length}</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Filtered details</p>
-                  <p className="mt-1 text-2xl font-semibold">{reportLeads.length}</p>
-                </CardContent>
-              </Card>
+              <StatTile icon={Contact} label="Total leads" value={totalLeads} />
+              <StatTile icon={Users} label="Owners" value={owners.length} tone="info" />
+              <StatTile icon={FilterX} label="Filtered details" value={reportLeads.length} tone="muted" />
             </div>
 
             <div>

@@ -14,6 +14,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import PortCombobox, { usePorts } from '@/components/shared/PortCombobox';
 import { RateDialog } from '@/pages/export/CifRates';
@@ -152,6 +153,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
 
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [productsError, setProductsError] = useState(null);
   const [fobInfo, setFobInfo] = useState(null); // assumptions behind the FOB prices
 
   // { [rateItemId]: { qty, unitWeightKg, netRate } }
@@ -196,6 +198,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
   // it refetches whenever the load option (and with it the price basis) changes.
   const fetchProducts = useCallback(async () => {
     setLoadingProducts(true);
+    setProductsError(null);
     try {
       const { data } = await api.get('/export/fob-items', { params: { variant: fobVariant } });
       setFobInfo(data.data.assumptions);
@@ -207,7 +210,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
         }))
       );
     } catch (err) {
-      toast.error(apiError(err));
+      setProductsError(apiError(err));
     } finally {
       setLoadingProducts(false);
     }
@@ -466,7 +469,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
 
   // The CIF rate user entering the rate for this lead's route, from here.
   const currentRoute = { fromPort: fromName, toPort: toName, loadOption: fobVariant };
-  const enterRateButton = (source, label = 'Enter CIF rate', variant = 'default') => (
+  const enterRateButton = (source, label = 'Enter CIF rate', variant = 'outline') => (
     <Button type="button" size="sm" variant={variant} onClick={() => setRateDialog(source ? { source } : { route: currentRoute })}>
       <PencilLine className="h-4 w-4" /> {label}
     </Button>
@@ -674,7 +677,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                         </Button>
                       )}
                       {!canEnterRate && !iAsked && (
-                        <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
+                        <Button type="button" size="sm" variant="outline" onClick={requestCifRate} disabled={requesting}>
                           {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
                           Notify me too
                         </Button>
@@ -719,7 +722,7 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
                               <Link to="/users"><UserCog className="h-4 w-4" /> Assign CIF rate user</Link>
                             </Button>
                           )}
-                          <Button type="button" size="sm" onClick={requestCifRate} disabled={requesting}>
+                          <Button type="button" size="sm" variant="outline" onClick={requestCifRate} disabled={requesting}>
                             {requesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
                             Request CIF rate
                           </Button>
@@ -817,6 +820,8 @@ export default function ExportKitStep({ lead, locked, busy, terms, onTermsChange
 
           {loadingProducts ? (
             <TableSkeleton />
+          ) : productsError ? (
+            <LoadError bare what="the export products" error={productsError} onRetry={fetchProducts} />
           ) : visibleProducts.length === 0 ? (
             <EmptyState icon={Package} title="No products" description="No active products in the FOB cost master." />
           ) : (

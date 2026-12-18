@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
-import SalesSidebar from './SalesSidebar';
+import { Outlet, useLocation } from 'react-router-dom';
+import SalesSidebar, { salesPageName } from './SalesSidebar';
 import Header from './Header';
 import SalesMobileNav from './SalesMobileNav';
 
@@ -11,6 +11,7 @@ import SalesMobileNav from './SalesMobileNav';
  */
 export default function SalesLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { pathname } = useLocation();
 
   // Same document-scroll lock as AppLayout: the shell owns the viewport and
   // <main> scrolls internally.
@@ -29,12 +30,12 @@ export default function SalesLayout() {
   return (
     // print: the page flows on paper instead of scrolling inside the shell
     // (the Day End Report prints from here); the chrome hides itself.
-    <div className="flex h-[100dvh] overflow-hidden print:block print:h-auto print:overflow-visible">
+    <div className="app-shell flex h-[100dvh] overflow-hidden print:block print:h-auto print:overflow-visible">
       <SalesSidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="flex flex-1 flex-col overflow-hidden print:block print:overflow-visible">
-        <Header onMenuClick={() => setSidebarOpen(true)} />
+        <Header onMenuClick={() => setSidebarOpen(true)} title={salesPageName(pathname)} />
         <main className="flex-1 overflow-y-auto print:overflow-visible">
-          <div className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8 mb-safe-nav lg:mb-0 print:max-w-none print:p-0 print:mb-0">
+          <div className="mx-auto w-full max-w-[1600px] px-4 pb-8 pt-4 lg:px-6 mb-safe-nav lg:mb-0 print:max-w-none print:p-0 print:mb-0">
             <Outlet />
           </div>
         </main>

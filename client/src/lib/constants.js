@@ -2,18 +2,23 @@ export const ROLES = {
   ADMIN: 'admin',
   SALES_EXEC: 'sales_exec',
   PR_MANAGER: 'pr_manager',
+  // Works only on the plant side (stores, QC, production, purchase…): no
+  // sales role, just the plant desks ticked on the account.
+  PLANT_STAFF: 'plant_staff',
 };
 
 export const ROLE_LABELS = {
   admin: 'Admin',
   sales_exec: 'Sales Executive',
   pr_manager: 'PR Manager',
+  plant_staff: 'Plant Staff',
 };
 
 export const ROLE_OPTIONS = [
   { value: 'admin', label: 'Admin' },
   { value: 'sales_exec', label: 'Sales Executive' },
   { value: 'pr_manager', label: 'PR Manager' },
+  { value: 'plant_staff', label: 'Plant Staff' },
 ];
 
 // App sections a user can be assigned to (User.modules). Admins bypass
@@ -36,6 +41,20 @@ export const MODULE_OPTIONS = [
   { value: 'dispatch', label: 'Dispatch' },
   { value: 'cif_rates', label: 'CIF Rate Desk (enters export freight rates)', strict: true },
 ];
+
+// Plant (PMS) desks — the same kind of tick-box, shown as their own group on
+// the Users form. `hint` says what the desk does, so an admin ticking boxes
+// for a store keeper does not have to guess. (lib/plant.js has the helpers.)
+export const PLANT_MODULE_OPTIONS = [
+  { value: 'pms_stores', label: 'Stores', hint: 'GRN, issue against indent, stock count' },
+  { value: 'pms_qc', label: 'QC', hint: 'Check received lots, accept or reject' },
+  { value: 'pms_production', label: 'Production', hint: 'Material indent, daily production form, packing' },
+  { value: 'pms_purchase', label: 'Purchase', hint: 'Vendor rates, purchase indents and orders' },
+  { value: 'pms_planning', label: 'Planning', hint: 'Monthly plan, day targets' },
+  { value: 'pms_accounts', label: 'Accounts', hint: 'Purchase papers queue, booking in Tally' },
+  { value: 'pms_management', label: 'Management', hint: 'Approvals, variance, costing' },
+];
+export const PLANT_MODULES = PLANT_MODULE_OPTIONS.map((m) => m.value);
 
 /** Does this user have access to a module? Admins always do. */
 export const hasModule = (user, moduleName) => {

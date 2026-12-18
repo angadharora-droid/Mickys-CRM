@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
-import { ROLE_LABELS, ROLE_OPTIONS, MODULE_OPTIONS } from '@/lib/constants';
+import { ROLES, ROLE_LABELS, ROLE_OPTIONS, MODULE_OPTIONS, PLANT_MODULE_OPTIONS, PLANT_MODULES } from '@/lib/constants';
 import { CREDENTIAL_HINT, PIN_PATTERN, WEAK_PIN_MESSAGE, isWeakPin } from '@/lib/pin';
 import { LOGIN_ID_MESSAGE, LOGIN_ID_PATTERN } from '@/lib/loginId';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -13,6 +13,7 @@ import { formatDateTime, getInitials } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import Pagination from '@/components/shared/Pagination';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import { Button } from '@/components/ui/button';
@@ -34,7 +35,7 @@ const schema = z
   .object({
     name: z.string().min(2, 'Required'),
     email: z.string().email('Invalid email'),
-    role: z.enum(['admin', 'sales_exec', 'pr_manager']),
+    role: z.enum(['admin', 'sales_exec', 'pr_manager', 'plant_staff']),
     employeeCode: z.string().optional(),
     phone: z.string().optional(),
     // Optional; blank on edit clears it. Sent trimmed and lowercase.
@@ -52,6 +53,10 @@ const schema = z
     // Admins see everything, so only the other roles need a module ticked.
     if (d.role !== 'admin' && d.modules.length === 0) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules'], message: 'Assign at least one module' });
+    }
+    // Plant staff exist for the plant: without a desk they could open nothing there.
+    if (d.role === 'plant_staff' && !d.modules.some((m) => PLANT_MODULES.includes(m))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modules'], message: 'Tick at least one plant desk' });
     }
     // Mirrors the server rule: a 6-digit PIN or 8+ characters for everyone;
     // admin accounts may also use a 4-digit PIN.
@@ -73,7 +78,18 @@ const schema = z
 const EMPTY = { name: '', email: '', loginId: '', role: 'sales_exec', employeeCode: '', phone: '', password: '', modules: ['leads'] };
 
 /** Short module names for the table (full labels live in MODULE_OPTIONS). */
-const MODULE_SHORT = { leads: 'Leads', sales_orders: 'Sales Orders', invoicing: 'Invoicing', dispatch: 'Dispatch', cif_rates: 'CIF rate desk' };
+const MODULE_SHORT = {
+  leads: 'Leads', sales_orders: 'Sales Orders', invoicing: 'Invoicing', dispatch: 'Dispatch', cif_rates: 'CIF rate desk',
+  ...Object.fromEntries(PLANT_MODULE_OPTIONS.map((m) => [m.value, `Plant ${m.label}`])),
+};
+/**
+ * Plant staff work at the plant, not in the sales CRM: beside their plant
+ * desks they can only be given the two order-pipeline desks that sit at the
+ * plant too (accounts' invoicing, dispatch).
+ */
+const PLANT_STAFF_SALES = ['invoicing', 'dispatch'];
+const salesModulesFor = (role) =>
+  role === ROLES.PLANT_STAFF ? MODULE_OPTIONS.filter((m) => PLANT_STAFF_SALES.includes(m.value)) : MODULE_OPTIONS;
 /** Assignments an admin does not get automatically (the CIF rate desk). */
 const STRICT_MODULES = MODULE_OPTIONS.filter((m) => m.strict);
 const ALL = '__all__';
@@ -83,6 +99,7 @@ export default function Users() {
   const [users, setUsers] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState(ALL);
@@ -93,7 +110,7 @@ export default function Users() {
   const [expandedRows, setExpandedRows] = useState({});
 
   const {
-    register, handleSubmit, reset, control, watch,
+    register, handleSubmit, reset, control, watch, getValues, setValue,
     formState: { errors },
     setError,
   } = useForm({
@@ -101,6 +118,22 @@ export default function Users() {
     defaultValues: EMPTY,
   });
   const formRole = watch('role');
+
+  /**
+   * Changing the role tidies the ticks: plant staff lose the sales-only
+   * modules, and a user moved off the plant gets Leads back if nothing is left.
+   */
+  const onRoleChange = (role, apply) => {
+    apply(role);
+    const current = getValues('modules') || [];
+    let next = current;
+    if (role === ROLES.PLANT_STAFF) {
+      next = current.filter((m) => PLANT_MODULES.includes(m) || PLANT_STAFF_SALES.includes(m));
+    } else if (role !== ROLES.ADMIN && current.length === 0) {
+      next = ['leads'];
+    }
+    if (next !== current) setValue('modules', next, { shouldValidate: false });
+  };
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
@@ -111,8 +144,9 @@ export default function Users() {
       const { data } = await api.get('/users', { params });
       setUsers(data.data);
       setMeta(data.meta);
+      setLoadError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setLoadError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -195,50 +229,61 @@ export default function Users() {
     }
   };
 
+  const filtered = Boolean(search) || roleFilter !== ALL;
+  const clearFilters = () => { setSearch(''); setRoleFilter(ALL); setPage(1); };
+
   return (
-    <div>
-      <PageHeader title="Users" description="Manage admins, sales executives and PR managers">
-        <Button onClick={openCreate}><Plus className="h-4 w-4" /> New User</Button>
-      </PageHeader>
+    <div className="space-y-4">
+      <PageHeader title="Users" />
 
-      <Card className="p-4 mb-4">
-        <div className="grid gap-3 sm:grid-cols-3">
-          <div className="relative sm:col-span-2">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search name, email or code…"
-              className="pl-9"
-              value={search}
-              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
-            />
-          </div>
-          <Select value={roleFilter} onValueChange={(v) => { setRoleFilter(v); setPage(1); }}>
-            <SelectTrigger><SelectValue placeholder="Role" /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>All roles</SelectItem>
-              {ROLE_OPTIONS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
+      {/* ---- first row: finding a user, and adding one ---- */}
+      <div className="workspace-toolbar">
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search users"
+            placeholder="Search name, email or code…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
         </div>
-      </Card>
+        <Select value={roleFilter} onValueChange={(v) => { setRoleFilter(v); setPage(1); }}>
+          <SelectTrigger className="w-full sm:w-48" aria-label="Role"><SelectValue placeholder="Role" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All roles</SelectItem>
+            {ROLE_OPTIONS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Button onClick={openCreate}><Plus className="h-4 w-4" /> New User</Button>
+      </div>
 
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton />
+        ) : loadError ? (
+          <LoadError bare what="the users" error={loadError} onRetry={fetchUsers} />
         ) : users.length === 0 ? (
-          <EmptyState icon={UsersIcon} title="No users" />
+          filtered ? (
+            <EmptyState icon={Search} title="No matching user" description="Try another name, email or role.">
+              <Button variant="outline" onClick={clearFilters}>Clear filters</Button>
+            </EmptyState>
+          ) : (
+            <EmptyState icon={UsersIcon} title="No users" />
+          )
         ) : (
           <>
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-10 px-2 lg:hidden" />
-                  <TableHead>User</TableHead>
+                  <TableHead className="pl-5">User</TableHead>
                   <TableHead>Role</TableHead>
                   <TableHead className="hidden sm:table-cell">Code</TableHead>
                   <TableHead className="hidden lg:table-cell">Last Login</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="w-24" />
+                  <TableHead className="w-28 pr-5"><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -262,7 +307,7 @@ export default function Users() {
                             <ExpandIcon className="h-4 w-4" />
                           </Button>
                         </TableCell>
-                    <TableCell>
+                    <TableCell className="pl-5">
                       <div className="flex items-center gap-3">
                         <Avatar className="h-9 w-9">
                           <AvatarFallback className="bg-primary/10 text-primary text-xs font-semibold">
@@ -281,7 +326,7 @@ export default function Users() {
                       </div>
                     </TableCell>
                     <TableCell>
-                      <Badge variant="outline">{ROLE_LABELS[u.role]}</Badge>
+                      <Badge variant="outline" className="font-medium">{ROLE_LABELS[u.role]}</Badge>
                       <p className="text-[11px] text-muted-foreground mt-1">
                         {u.role === 'admin'
                           ? ['All modules', ...STRICT_MODULES.filter((m) => u.modules?.includes(m.value)).map((m) => MODULE_SHORT[m.value])].join(' · ')
@@ -295,17 +340,25 @@ export default function Users() {
                         {u.isActive ? 'Active' : 'Inactive'}
                       </Badge>
                     </TableCell>
-                    <TableCell>
-                      <div className="flex gap-1 justify-end">
-                        <Button variant="ghost" size="icon" onClick={() => openEdit(u)}>
+                    <TableCell className="pr-5">
+                      <div className="flex items-center gap-1 justify-end">
+                        <Button
+                          variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                          aria-label={`Edit ${u.name}`} title="Edit"
+                          onClick={() => openEdit(u)}
+                        >
                           <Pencil className="h-4 w-4" />
                         </Button>
                         {u.isActive && u._id !== me._id ? (
-                          <Button variant="ghost" size="icon" className="text-destructive" onClick={() => setDeactivating(u)}>
+                          <Button
+                            variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            aria-label={`Deactivate ${u.name}`} title="Deactivate"
+                            onClick={() => setDeactivating(u)}
+                          >
                             <UserX className="h-4 w-4" />
                           </Button>
                         ) : !u.isActive ? (
-                          <Button variant="ghost" size="sm" onClick={() => reactivate(u)}>Activate</Button>
+                          <Button variant="outline" size="sm" onClick={() => reactivate(u)}>Activate</Button>
                         ) : null}
                       </div>
                     </TableCell>
@@ -341,7 +394,7 @@ export default function Users() {
       </Card>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent>
+        <DialogContent className="max-h-[92dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{editing ? `Edit ${editing.name}` : 'New User'}</DialogTitle>
           </DialogHeader>
@@ -377,7 +430,7 @@ export default function Users() {
                   control={control}
                   name="role"
                   render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select value={field.value} onValueChange={(v) => onRoleChange(v, field.onChange)}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {ROLE_OPTIONS.map((r) => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
@@ -385,6 +438,9 @@ export default function Users() {
                     </Select>
                   )}
                 />
+                {formRole === 'plant_staff' && (
+                  <p className="text-xs text-muted-foreground">Store keeper, QC, production or purchase staff — works only in the Plant section.</p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label>Employee code</Label>
@@ -415,25 +471,49 @@ export default function Users() {
                 <Controller
                   control={control}
                   name="modules"
-                  render={({ field }) => (
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {(formRole === 'admin' ? STRICT_MODULES : MODULE_OPTIONS).map((m) => (
-                        <label key={m.value} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm cursor-pointer">
-                          <Checkbox
-                            checked={field.value?.includes(m.value)}
-                            onCheckedChange={(checked) =>
-                              field.onChange(
-                                checked
-                                  ? [...(field.value || []), m.value]
-                                  : (field.value || []).filter((v) => v !== m.value)
-                              )
-                            }
-                          />
-                          {m.label}
-                        </label>
-                      ))}
-                    </div>
-                  )}
+                  render={({ field }) => {
+                    const toggle = (value) => (checked) =>
+                      field.onChange(
+                        checked
+                          ? [...(field.value || []), value]
+                          : (field.value || []).filter((v) => v !== value)
+                      );
+                    return (
+                      <div className="space-y-4">
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          {(formRole === 'admin' ? STRICT_MODULES : salesModulesFor(formRole)).map((m) => (
+                            <label key={m.value} className="flex items-center gap-2 rounded-lg border p-2.5 text-sm cursor-pointer">
+                              <Checkbox checked={field.value?.includes(m.value)} onCheckedChange={toggle(m.value)} />
+                              {m.label}
+                            </label>
+                          ))}
+                        </div>
+                        {/* Plant (PMS) desks — what the user does at the plant.
+                            Admins sit at every desk already. */}
+                        {formRole !== 'admin' && (
+                          <fieldset className="space-y-2">
+                            <legend className="text-sm font-medium">
+                              Plant desks{formRole === 'plant_staff' && <span className="text-destructive" aria-hidden="true"> *</span>}
+                            </legend>
+                            <p className="text-xs text-muted-foreground">
+                              Tick what this person does at the plant. Rates and stock values show only to Purchase, Planning, Accounts and Management.
+                            </p>
+                            <div className="grid gap-2 sm:grid-cols-2">
+                              {PLANT_MODULE_OPTIONS.map((m) => (
+                                <label key={m.value} className="flex items-start gap-2 rounded-lg border p-2.5 text-sm cursor-pointer">
+                                  <Checkbox className="mt-0.5" checked={field.value?.includes(m.value)} onCheckedChange={toggle(m.value)} />
+                                  <span>
+                                    <span className="block font-medium">{m.label}</span>
+                                    <span className="block text-xs text-muted-foreground">{m.hint}</span>
+                                  </span>
+                                </label>
+                              ))}
+                            </div>
+                          </fieldset>
+                        )}
+                      </div>
+                    );
+                  }}
                 />
                 {errors.modules && <p className="text-sm text-destructive">{errors.modules.message}</p>}
               </div>

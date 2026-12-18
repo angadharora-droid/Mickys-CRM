@@ -7,8 +7,10 @@ import { ROLES, ACTION_POINTS, BUSINESS_TYPES, LEAD_STAGES, STAGE_LABELS } from 
 import { cn, formatDate } from '@/lib/utils';
 import PageHeader from '@/components/shared/PageHeader';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
+import { Segmented } from '@/components/plant/PlantBits';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -60,17 +62,20 @@ export default function FollowUps() {
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [closeTarget, setCloseTarget] = useState(null); // lead whose follow-up is being closed
   const [closeNote, setCloseNote] = useState('');
   const [closing, setClosing] = useState(false);
 
   const [actionItems, setActionItems] = useState([]);
   const [apLoading, setApLoading] = useState(true);
+  const [apError, setApError] = useState('');
   const [apTarget, setApTarget] = useState(null); // lead whose action point is being closed
   const [apClosing, setApClosing] = useState(false);
 
   const [instrLeads, setInstrLeads] = useState([]);
   const [instrLoading, setInstrLoading] = useState(true);
+  const [instrError, setInstrError] = useState('');
   const [instrTarget, setInstrTarget] = useState(null); // { leadId, instrId, text, businessName }
   const [instrClosing, setInstrClosing] = useState(false);
 
@@ -111,8 +116,10 @@ export default function FollowUps() {
     try {
       const { data } = await api.get('/follow-ups');
       setItems(data.data);
+      setError('');
     } catch (err) {
-      toast.error(apiError(err));
+      // Each list shows its own "could not load" in place of the table, never "nothing open".
+      setError(apiError(err));
     } finally {
       setLoading(false);
     }
@@ -123,8 +130,9 @@ export default function FollowUps() {
     try {
       const { data } = await api.get('/action-points');
       setActionItems(data.data);
+      setApError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setApError(apiError(err));
     } finally {
       setApLoading(false);
     }
@@ -135,8 +143,9 @@ export default function FollowUps() {
     try {
       const { data } = await api.get('/instructions');
       setInstrLeads(data.data);
+      setInstrError('');
     } catch (err) {
-      toast.error(apiError(err));
+      setInstrError(apiError(err));
     } finally {
       setInstrLoading(false);
     }
@@ -273,118 +282,109 @@ export default function FollowUps() {
 
   return (
     <div>
-      <PageHeader title="Follow-ups" description="Instructions, action points and scheduled follow-ups that need attention" />
+      <PageHeader title="Follow-ups" />
 
-      {/* Pill switcher between the three worklists (counts reflect the active filters) */}
-      <div className="mb-4 flex flex-wrap gap-2">
-        {[
-          { key: 'instructions', label: 'Instructions', icon: ClipboardList, count: shownInstructions.length, total: openInstructions.length, isLoading: instrLoading },
-          { key: 'actions', label: 'Action points', icon: Target, count: shownActions.length, total: actionItems.length, isLoading: apLoading },
-          { key: 'followups', label: 'Follow-ups', icon: CalendarClock, count: shownFollowUps.length, total: items.length, isLoading: loading },
-        ].map(({ key, label, icon: Icon, count, total, isLoading }) => {
-          const active = view === key;
-          const filtered = hasFilter && count !== total;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setView(key)}
-              aria-pressed={active}
-              className={cn(
-                'inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium transition-colors',
-                active ? 'bg-primary text-primary-foreground shadow-sm' : 'bg-muted text-muted-foreground hover:bg-muted/70'
-              )}
-            >
-              <Icon className="h-4 w-4" />
-              {label}
-              {!isLoading && (
-                <span
-                  title={filtered ? `${count} of ${total} match the filters` : undefined}
-                  className={cn(
-                    'rounded-full px-1.5 py-0.5 text-xs font-semibold',
-                    active ? 'bg-primary-foreground/20' : 'bg-foreground/10 text-foreground'
+      {/* First row: which worklist (counts reflect the active filters), finding
+          a lead, and the filters shared by all three lists. */}
+      <div className="workspace-toolbar mb-4">
+        <Segmented
+          aria-label="Worklist"
+          className="w-full lg:w-auto lg:min-w-[32rem] [&_button]:whitespace-nowrap"
+          value={view}
+          onChange={setView}
+          options={[
+            { key: 'instructions', label: 'Instructions', icon: ClipboardList, count: shownInstructions.length, total: openInstructions.length, isLoading: instrLoading, failed: instrError },
+            { key: 'actions', label: 'Action points', icon: Target, count: shownActions.length, total: actionItems.length, isLoading: apLoading, failed: apError },
+            { key: 'followups', label: 'Follow-ups', icon: CalendarClock, count: shownFollowUps.length, total: items.length, isLoading: loading, failed: error },
+          ].map(({ key, label, icon: Icon, count, total, isLoading, failed }) => {
+            const filtered = hasFilter && count !== total;
+            return {
+              value: key,
+              label: (
+                <span className="inline-flex items-center justify-center gap-2">
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  {label}
+                  {!isLoading && !failed && (
+                    <span
+                      title={filtered ? `${count} of ${total} match the filters` : undefined}
+                      className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-foreground"
+                    >
+                      {filtered ? `${count}/${total}` : count}
+                    </span>
                   )}
-                >
-                  {filtered ? `${count}/${total}` : count}
                 </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Filters — shared across all three worklists */}
-      <Card className="mb-4">
-        <CardContent className="space-y-3 p-3 sm:p-4">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="search"
-              aria-label="Search"
-              placeholder="Search client, ref no., contact, city, instruction or note…"
-              className="pl-9"
-              value={q}
-              onChange={(e) => setParam('q', e.target.value)}
-            />
-          </div>
-          <div className={cn('grid grid-cols-2 gap-2 sm:grid-cols-3', isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5')}>
-            <Select value={due} onValueChange={(v) => setParam('due', v)}>
-              <SelectTrigger aria-label="Due date"><SelectValue placeholder="Due" /></SelectTrigger>
+              ),
+            };
+          })}
+        />
+        <div className="relative min-w-[16rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search"
+            placeholder="Search client, ref no., contact, city, instruction or note…"
+            className="pl-9"
+            value={q}
+            onChange={(e) => setParam('q', e.target.value)}
+          />
+        </div>
+        <div className={cn('grid w-full grid-cols-2 gap-2 sm:grid-cols-3', isAdmin ? 'lg:grid-cols-6' : 'lg:grid-cols-5')}>
+          <Select value={due} onValueChange={(v) => setParam('due', v)}>
+            <SelectTrigger aria-label="Due date"><SelectValue placeholder="Due" /></SelectTrigger>
+            <SelectContent>
+              {DUE_OPTIONS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={action} onValueChange={(v) => setParam('action', v)}>
+            <SelectTrigger aria-label="Action point"><SelectValue placeholder="Action point" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All action points</SelectItem>
+              {ACTION_POINTS.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={type} onValueChange={(v) => setParam('type', v)}>
+            <SelectTrigger aria-label="Business type"><SelectValue placeholder="Business type" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All business types</SelectItem>
+              {BUSINESS_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={stage} onValueChange={(v) => setParam('stage', v)}>
+            <SelectTrigger aria-label="Stage"><SelectValue placeholder="Stage" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All stages</SelectItem>
+              {LEAD_STAGES.map((s) => <SelectItem key={s} value={s}>{STAGE_LABELS[s]}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <Select value={city} onValueChange={(v) => setParam('city', v)}>
+            <SelectTrigger aria-label="City"><SelectValue placeholder="City" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL}>All cities</SelectItem>
+              {cities.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+              {/* Keep a URL-supplied city selectable even if nothing loaded carries it */}
+              {city !== ALL && !cities.includes(city) && <SelectItem value={city}>{city}</SelectItem>}
+            </SelectContent>
+          </Select>
+          {isAdmin && (
+            <Select value={execId} onValueChange={(v) => setParam('exec', v)}>
+              <SelectTrigger aria-label="Assigned to"><SelectValue placeholder="Assigned to" /></SelectTrigger>
               <SelectContent>
-                {DUE_OPTIONS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                <SelectItem value={ALL}>All executives</SelectItem>
+                {execs.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
+                {execId !== ALL && !execs.some((e) => e.id === execId) && <SelectItem value={execId}>Selected executive</SelectItem>}
               </SelectContent>
             </Select>
-            <Select value={action} onValueChange={(v) => setParam('action', v)}>
-              <SelectTrigger aria-label="Action point"><SelectValue placeholder="Action point" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All action points</SelectItem>
-                {ACTION_POINTS.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={type} onValueChange={(v) => setParam('type', v)}>
-              <SelectTrigger aria-label="Business type"><SelectValue placeholder="Business type" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All business types</SelectItem>
-                {BUSINESS_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={stage} onValueChange={(v) => setParam('stage', v)}>
-              <SelectTrigger aria-label="Stage"><SelectValue placeholder="Stage" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All stages</SelectItem>
-                {LEAD_STAGES.map((s) => <SelectItem key={s} value={s}>{STAGE_LABELS[s]}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={city} onValueChange={(v) => setParam('city', v)}>
-              <SelectTrigger aria-label="City"><SelectValue placeholder="City" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All cities</SelectItem>
-                {cities.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
-                {/* Keep a URL-supplied city selectable even if nothing loaded carries it */}
-                {city !== ALL && !cities.includes(city) && <SelectItem value={city}>{city}</SelectItem>}
-              </SelectContent>
-            </Select>
-            {isAdmin && (
-              <Select value={execId} onValueChange={(v) => setParam('exec', v)}>
-                <SelectTrigger aria-label="Assigned to"><SelectValue placeholder="Assigned to" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All executives</SelectItem>
-                  {execs.map((e) => <SelectItem key={e.id} value={e.id}>{e.name}</SelectItem>)}
-                  {execId !== ALL && !execs.some((e) => e.id === execId) && <SelectItem value={execId}>Selected executive</SelectItem>}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
-          {hasFilter && (
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span>Showing {shownCount} of {totalCount}</span>
-              <Button variant="ghost" size="sm" onClick={clearFilters}>
-                <FilterX className="h-4 w-4" /> Clear filters
-              </Button>
-            </div>
           )}
-        </CardContent>
-      </Card>
+        </div>
+        {hasFilter && (
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>Showing {shownCount} of {totalCount}</span>
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              <FilterX className="h-4 w-4" /> Clear filters
+            </Button>
+          </div>
+        )}
+      </div>
 
       {/* Instructions — admin directives, one row per open instruction */}
       {view === 'instructions' && (
@@ -392,6 +392,8 @@ export default function FollowUps() {
         <CardContent className="p-0">
           {instrLoading ? (
             <TableSkeleton />
+          ) : instrError ? (
+            <LoadError bare what="the instructions" error={instrError} onRetry={fetchInstructions} />
           ) : shownInstructions.length === 0 ? (
             emptyFor(
               openInstructions.length,
@@ -461,6 +463,8 @@ export default function FollowUps() {
         <CardContent className="p-0">
           {apLoading ? (
             <TableSkeleton />
+          ) : apError ? (
+            <LoadError bare what="the action points" error={apError} onRetry={fetchActionPoints} />
           ) : shownActions.length === 0 ? (
             emptyFor(
               actionItems.length,
@@ -529,6 +533,8 @@ export default function FollowUps() {
         <CardContent className="p-0">
           {loading ? (
             <TableSkeleton />
+          ) : error ? (
+            <LoadError bare what="the follow-ups" error={error} onRetry={fetchItems} />
           ) : shownFollowUps.length === 0 ? (
             emptyFor(
               items.length,

@@ -9,7 +9,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Link2, Loader2, Search, Wand2 } from 'lucide-react';
+import { Check, Link2, Loader2, Search, TriangleAlert, Wand2 } from 'lucide-react';
 
 const NONE = '__none__';
 
@@ -160,8 +160,16 @@ export default function CustomerLinksDialog({ open, onOpenChange, onSaved }) {
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input className="pl-9" placeholder="Filter customers…" value={filter} onChange={(e) => setFilter(e.target.value)} />
               </div>
-              <Button type="button" variant={onlyUnlinked ? 'default' : 'outline'} onClick={() => setOnlyUnlinked((v) => !v)}>
-                Unlinked only
+              {/* A toggle, not an action: pressed reads as a soft fill, so the
+                  dialog keeps one filled button (Save). */}
+              <Button
+                type="button"
+                variant="outline"
+                aria-pressed={onlyUnlinked}
+                className={onlyUnlinked ? 'border-primary bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : undefined}
+                onClick={() => setOnlyUnlinked((v) => !v)}
+              >
+                {onlyUnlinked && <Check className="h-4 w-4" />} Unlinked only
               </Button>
               <Button type="button" variant="outline" onClick={applySuggestions} disabled={!suggestable.length}>
                 <Wand2 className="h-4 w-4" /> Fill {suggestable.length} suggestion{suggestable.length === 1 ? '' : 's'}
@@ -171,7 +179,9 @@ export default function CustomerLinksDialog({ open, onOpenChange, onSaved }) {
               {linkedCount} of {rows.length} customers linked{changes.length ? ` · ${changes.length} unsaved change(s)` : ''}
             </p>
             {dupes.length > 0 && (
-              <p className="text-xs text-red-600">Linked to more than one customer: {dupes.join(', ')}</p>
+              <p className="flex items-start gap-1.5 text-xs text-red-600">
+                <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Linked to more than one customer: {dupes.join(', ')}
+              </p>
             )}
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
               {visible.map((row) => (

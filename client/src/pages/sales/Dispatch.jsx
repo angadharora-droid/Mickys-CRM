@@ -8,6 +8,7 @@ import { cn, formatCurrency, formatDate, formatDateTime, todayInput } from '@/li
 import PageHeader from '@/components/shared/PageHeader';
 import StatCard from '@/components/shared/StatCard';
 import EmptyState from '@/components/shared/EmptyState';
+import LoadError from '@/components/shared/LoadError';
 import TableSkeleton from '@/components/shared/TableSkeleton';
 import Pagination from '@/components/shared/Pagination';
 import OrderStatusBadge from '@/components/sales/OrderStatusBadge';
@@ -21,7 +22,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Search, Truck, PackageCheck, Loader2, RefreshCw, Clock, Eye, Pencil, Send } from 'lucide-react';
+import { Search, Truck, PackageCheck, Loader2, RefreshCw, Clock, Eye, Pencil, Send, AlertTriangle } from 'lucide-react';
 
 const dateInput = (d) => (d ? new Date(d).toLocaleDateString('en-CA') : '');
 
@@ -177,6 +178,7 @@ export default function Dispatch() {
   const [orders, setOrders] = useState([]);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [detail, setDetail] = useState(null);
   const [formFor, setFormFor] = useState(null);
 
@@ -188,8 +190,12 @@ export default function Dispatch() {
       const { data } = await api.get('/dispatch/queue', { params });
       setOrders(data.data);
       setMeta(data.meta);
+      setError('');
     } catch (err) {
-      if (!silent) toast.error(apiError(err));
+      if (!silent) {
+        setError(apiError(err));
+        toast.error(apiError(err));
+      }
     } finally {
       if (!silent) setLoading(false);
     }
@@ -220,43 +226,71 @@ export default function Dispatch() {
 
   return (
     <div>
-      <PageHeader title="Dispatch" description="Invoiced orders waiting to go out, and the consignments still on their way">
-        <Button variant="outline" onClick={fetchQueue}>
+      <PageHeader title="Dispatch" />
+
+      {/* The first row: which consignments, finding one, and a manual refresh. */}
+      <div className="workspace-toolbar mb-4">
+        <Tabs value={stage} onValueChange={(v) => { setStage(v); setPage(1); }}>
+          <TabsList className="flex-wrap h-auto">
+            <TabsTrigger value="pending">To dispatch{counts.pending != null ? ` (${counts.pending})` : ''}</TabsTrigger>
+            <TabsTrigger value="dispatched">On the way{counts.dispatched != null ? ` (${counts.dispatched})` : ''}</TabsTrigger>
+            <TabsTrigger value="delivered">Delivered{counts.delivered != null ? ` (${counts.delivered})` : ''}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className="relative min-w-[14rem] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <Input
+            type="search"
+            aria-label="Search order, customer, invoice, docket or vehicle"
+            placeholder="Order, customer, invoice, docket, vehicle…"
+            className="pl-9"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+          />
+        </div>
+        <Button variant="outline" onClick={() => fetchQueue()}>
           <RefreshCw className="h-4 w-4" /> Refresh
         </Button>
-      </PageHeader>
-
-      <div className="grid gap-4 sm:grid-cols-3 mb-4">
-        <StatCard title="To dispatch" value={counts.pending ?? '—'} hint="Invoiced in Tally — send the goods" icon={Clock} tone={counts.pending > 0 ? 'warning' : 'success'} />
-        <StatCard title="On the way" value={counts.dispatched ?? '—'} hint="Sent, delivery not yet confirmed by sales" icon={Truck} tone="primary" />
-        <StatCard title="Delivered" value={counts.delivered ?? '—'} hint="Confirmed received by the customer" icon={PackageCheck} tone="success" />
       </div>
 
-      <Card className="p-4 mb-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <Tabs value={stage} onValueChange={(v) => { setStage(v); setPage(1); }}>
-            <TabsList className="flex-wrap h-auto">
-              <TabsTrigger value="pending">To dispatch{counts.pending != null ? ` (${counts.pending})` : ''}</TabsTrigger>
-              <TabsTrigger value="dispatched">On the way{counts.dispatched != null ? ` (${counts.dispatched})` : ''}</TabsTrigger>
-              <TabsTrigger value="delivered">Delivered{counts.delivered != null ? ` (${counts.delivered})` : ''}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-          <div className="relative md:w-72">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input placeholder="Order, customer, invoice, docket, vehicle…" className="pl-9" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          </div>
-        </div>
-      </Card>
+      <div className="mb-4 grid gap-4 sm:grid-cols-3">
+        <StatCard
+          title="To dispatch"
+          value={counts.pending ?? '—'}
+          hint="Invoiced in Tally — send the goods"
+          icon={Clock}
+          tone={counts.pending > 0 ? 'warning' : 'success'}
+          onClick={() => { setStage('pending'); setPage(1); }}
+        />
+        <StatCard
+          title="On the way"
+          value={counts.dispatched ?? '—'}
+          hint="Sent, delivery not yet confirmed by sales"
+          icon={Truck}
+          tone="primary"
+          onClick={() => { setStage('dispatched'); setPage(1); }}
+        />
+        <StatCard
+          title="Delivered"
+          value={counts.delivered ?? '—'}
+          hint="Confirmed received by the customer"
+          icon={PackageCheck}
+          tone="success"
+          onClick={() => { setStage('delivered'); setPage(1); }}
+        />
+      </div>
 
-      <Card>
+      <Card className="overflow-hidden">
         {loading ? (
           <TableSkeleton rows={6} />
+        ) : error ? (
+          <LoadError bare what="the dispatch queue" error={error} onRetry={() => fetchQueue()} />
         ) : orders.length === 0 ? (
           <EmptyState
-            icon={Truck}
-            title={stage === 'pending' ? 'Nothing to dispatch' : 'No orders here'}
+            icon={search ? Search : Truck}
+            title={stage === 'pending' && !search ? 'Nothing to dispatch' : 'No orders here'}
             description={
-              stage === 'pending'
+              stage === 'pending' && !search
                 ? 'Orders appear here the moment their Tally invoice is matched. Nothing is waiting right now.'
                 : 'Try another tab or search.'
             }
@@ -298,7 +332,10 @@ export default function Dispatch() {
                       <TableCell className="hidden lg:table-cell">
                         {stage === 'pending' ? (
                           <>
-                            <p className={cn('text-sm', waiting > 2 ? 'text-red-600 font-medium' : '')}>{waiting} day{waiting === 1 ? '' : 's'}</p>
+                            <p className={cn('text-sm', waiting > 2 ? 'text-red-600 font-medium' : '')}>
+                              {waiting > 2 && <AlertTriangle className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />}
+                              {waiting} day{waiting === 1 ? '' : 's'}
+                            </p>
                             <p className="text-xs text-muted-foreground">invoiced {formatDateTime(o.invoicedAt)}</p>
                           </>
                         ) : stage === 'dispatched' ? (
@@ -322,7 +359,7 @@ export default function Dispatch() {
                             <Eye className="h-4 w-4" />
                           </Button>
                           {o.status === 'invoiced' && (
-                            <Button size="sm" onClick={() => setFormFor(o)}>
+                            <Button size="sm" variant="outline" onClick={() => setFormFor(o)}>
                               <Truck className="h-4 w-4" /> Dispatch
                             </Button>
                           )}

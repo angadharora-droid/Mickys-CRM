@@ -36,7 +36,7 @@ function greeting() {
   return 'Good evening';
 }
 
-export default function Header() {
+export default function Header({ title, plant = false, children }) {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
@@ -91,7 +91,7 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border/70 bg-background/80 backdrop-blur-md px-4 sm:px-6 print:hidden">
-      <div className="flex items-center gap-3 min-w-0">
+      {plant ? children : <div className="flex items-center gap-3 min-w-0">
         {/* Brand mark — mobile only (sidebar carries it on desktop) */}
         <div className="flex items-center gap-2.5 lg:hidden">
           <div className="grid h-9 w-9 place-items-center rounded-xl bg-gold text-gold-foreground font-display font-black text-lg shadow-soft">
@@ -100,22 +100,22 @@ export default function Header() {
           <span className="font-display font-bold text-lg leading-none tracking-tight">Micky&rsquo;s</span>
         </div>
 
-        {/* Greeting — desktop only */}
+        {/* Greeting — desktop only; a shell that names its pages shows the page name instead */}
         <div className="hidden lg:block min-w-0">
           <p className="text-sm font-semibold truncate">
-            {greeting()}, {user?.name?.split(' ')[0]} 👋
+            {title || <>{greeting()}, {user?.name?.split(' ')[0]} 👋</>}
           </p>
           <p className="text-xs text-muted-foreground truncate">
             {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
           </p>
         </div>
-      </div>
+      </div>}
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center gap-1.5">
         {/* Direct enable-notifications call-to-action — always visible until
             push is on for this device (hidden only where push can't work at
             all). On iOS Safari it opens the Add-to-Home-Screen guide. */}
-        {pushStatus && pushStatus !== 'enabled' && (pushStatus !== 'unsupported' || iosNeedsInstall()) && (
+        {!plant && pushStatus && pushStatus !== 'enabled' && (pushStatus !== 'unsupported' || iosNeedsInstall()) && (
           <Button
             variant="outline"
             size="sm"
@@ -147,7 +147,7 @@ export default function Header() {
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="flex items-center gap-2.5 rounded-full sm:rounded-xl sm:pl-1.5 sm:pr-2.5 sm:py-1.5 hover:bg-accent/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <button aria-label="Account menu" className="flex items-center gap-2.5 rounded-full sm:rounded-xl sm:pl-1.5 sm:pr-2.5 sm:py-1.5 hover:bg-accent/60 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Avatar className="h-9 w-9 sm:h-8 sm:w-8 ring-1 ring-primary/15">
                 <AvatarFallback className="bg-primary/10 text-primary text-xs font-semibold">
                   {getInitials(user?.name)}
