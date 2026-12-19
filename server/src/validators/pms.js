@@ -263,9 +263,6 @@ const pmsBatchStartSchema = z.object({
   plannedKg: optNum(z.number().positive('Enter the kilos to make')),
   shift: text(40),
   line: text(40),
-  // The retort its pouches go into, and the retort cycle number.
-  retort: text(40),
-  retortCycle: text(20),
   // Management only: the running number to start this recipe's batches from.
   startAt: optNum(z.number().int().min(1).max(999999)),
   // What production is using of each recipe line ("the indent"): it leaves
@@ -277,6 +274,9 @@ const pmsBatchSchema = z.object({
   date: day,
   shift: text(40),
   line: text(40),
+  // The retort its pouches went into, and the cycle number (not sent = left as it was).
+  retort: text(40),
+  retortCycle: z.string().trim().max(20).optional(),
   plannedKg: num(z.number().positive('Enter the kilos made')),
   note: text(600),
   uses: z.array(z.object({ item: objectId, qty: num(z.number().min(0)) })).max(150),

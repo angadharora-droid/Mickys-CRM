@@ -419,7 +419,7 @@ export function DayReportForm() {
           </Table>
         </Section>
 
-        <Section id="retort" title="Retort cycle details" description="Starts from the retort picked when each batch was started and the cycles on its batch report." onAdd={() => addRow('retort', { ...blank.retort(), cycleNo: String(rep.retort.length + 1) })} addLabel="Add a cycle" canEdit={canEdit}>
+        <Section id="retort" title="Retort cycle details" description="Starts from the retort picked on each batch and the cycles on its batch report." onAdd={() => addRow('retort', { ...blank.retort(), cycleNo: String(rep.retort.length + 1) })} addLabel="Add a cycle" canEdit={canEdit}>
           <Table className="min-w-[1000px] print:min-w-0">
             <TableHeader>
               <TableRow>

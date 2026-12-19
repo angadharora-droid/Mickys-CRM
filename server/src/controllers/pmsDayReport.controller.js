@@ -11,7 +11,7 @@ const { hasDesk, round2, round3, dayToDate, isDayKey, isMonthKey } = require('..
 /**
  * Daily Production Report — one sheet per production day, as the plant keeps
  * it on paper. The production lines and retort cycles start from the day's
- * batches: the retort picked when a batch was started, and the batch report
+ * batches: the retort picked while a batch was made, and the batch report
  * production fills once it is posted (machine, kettle output, run time,
  * operators, retort cycles — user, 2026-12-15). Saving a batch report writes
  * it onto the day's sheet if one is already saved. The shift executive fills
@@ -103,7 +103,7 @@ function linesOf(batch) {
 
 /**
  * A batch's retort cycles for the sheet: the ones on its batch report, else
- * the retort and cycle picked when it was started (times left to fill).
+ * the retort and cycle picked while it was made (times left to fill).
  */
 function retortRowsOf(batch) {
   const outs = (batch.outputs || []).filter((o) => o.item);

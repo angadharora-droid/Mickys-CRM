@@ -254,8 +254,8 @@ const settingSchema = new mongoose.Schema(
       // list takes that question off the form.
       shifts: { type: [String], default: () => ['Day', 'Night'] },
       lines: { type: [String], default: () => ['Line 1', 'Line 2'] },
-      // The retorts a batch is started on (user, 2026-12-15: the retort is
-      // picked when the batch starts). An empty list takes it off the form.
+      // The retorts a batch can go into (user, 2026-12-19: picked while the
+      // batch is being made). An empty list takes it off the form.
       retorts: { type: [String], default: () => ['Retort 1', 'Retort 2'] },
       // FG dispatch screen offers the CRM's invoiced sales orders to send
       // against. Off until the FG items are tied to their Tally names.

@@ -52,9 +52,9 @@ const shiftsAndLines = (setting) => ({
   shifts: [...(setting.pms.shifts || [])], lines: [...(setting.pms.lines || [])], retorts: [...(setting.pms.retorts || [])],
 });
 
-/** The next retort cycle number for a day: one more than the highest written on its batches. */
-async function nextRetortCycle(day) {
-  const batches = await PmsBatch.find({ date: dayToDate(day), status: { $in: ['requested', 'draft', 'posted'] } }).select('retortCycle report.cycles.cycleNo').lean();
+/** The next retort cycle number for a batch: one more than the highest written on the day's other batches. */
+async function nextRetortCycle(batch) {
+  const batches = await PmsBatch.find({ _id: { $ne: batch._id }, date: batch.date, status: { $in: ['requested', 'draft', 'posted'] } }).select('retortCycle report.cycles.cycleNo').lean();
   const nums = batches.flatMap((b) => [b.retortCycle, ...(b.report?.cycles || []).map((c) => c.cycleNo)]).map((s) => parseInt(s, 10)).filter((n) => n > 0);
   return String(nums.length ? Math.max(...nums) + 1 : 1);
 }
@@ -192,7 +192,7 @@ const batchRecipes = asyncHandler(async (req, res) => {
       })),
       outputs: b.outputs.filter((x) => x.item).map((x) => ({ item: x.item._id, name: x.item.name, loose: x.item.type !== 'sfg', packGrams: x.item.packGrams })),
     })),
-    meta: { ...prodMeta(req.user), ...shiftsAndLines(setting), nextCycle: await nextRetortCycle(planner.today()) },
+    meta: { ...prodMeta(req.user), ...shiftsAndLines(setting) },
   });
 });
 
@@ -239,7 +239,7 @@ const getBatch = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     data: presentBatch(doc, req.user, { onFloor: held.floor, inStore: held.rm_store }),
-    meta: { ...prodMeta(req.user), ...shiftsAndLines(setting), hints },
+    meta: { ...prodMeta(req.user), ...shiftsAndLines(setting), hints, nextCycle: doc.status === 'draft' ? await nextRetortCycle(doc) : '' },
   });
 });
 
@@ -285,18 +285,6 @@ const startBatch = asyncHandler(async (req, res) => {
   const plannedKg = round3(req.body.plannedKg || bom.batchSizeKg);
   const scale = bom.batchSizeKg > 0 ? plannedKg / bom.batchSizeKg : 1;
 
-  // The retort is picked as the batch starts (user, 2026-12-15). Material kept
-  // loose for other recipes is not filled, so it goes into none.
-  const fills = [...makes.values()].some((i) => i.type === 'sfg');
-  const retorts = fills ? (await Setting.getGlobal()).pms.retorts || [] : [];
-  let retort = fills ? String(req.body.retort || '').trim() : '';
-  if (!retort && retorts.length === 1) [retort] = retorts;
-  if (retorts.length && !retort) throw ApiError.badRequest('Choose the retort this batch goes into');
-  if (retort && retorts.length && !retorts.some((r) => r.toLowerCase() === retort.toLowerCase())) {
-    throw ApiError.badRequest(`${retort} is not one of the plant's retorts (${retorts.join(', ')})`);
-  }
-  retort = retorts.find((r) => r.toLowerCase() === retort.toLowerCase()) || retort;
-
   // What is being used of each recipe line; a line left out is the recipe's quantity.
   const items = new Map((await PmsItem.find({ _id: { $in: bom.ingredients.map((i) => i.item) } }).select('name type unit avgCost')).map((i) => [String(i._id), i]));
   const recipe = bom.ingredients.map((i) => ({ item: String(i.item), plannedQty: usedQty(items.get(String(i.item)), i.qty * scale) }));
@@ -318,8 +306,6 @@ const startBatch = asyncHandler(async (req, res) => {
       bom: bom._id, bomRoot: bom.rootId, bomName: bom.name, bomVersion: bom.version,
       date: dayToDate(req.body.date),
       shift: req.body.shift || '',
-      retort,
-      retortCycle: fills ? String(req.body.retortCycle || '').trim() : '',
       line: req.body.line || '',
       plannedKg,
       expectedWastagePct: bom.expectedWastagePct,
@@ -498,6 +484,26 @@ const refuseMaterial = asyncHandler(async (req, res) => {
   res.json({ success: true, message: `Batch ${doc.number} was not given its material — production sees why`, data: doc });
 });
 
+/**
+ * The retort the pouches go into and the cycle number, picked while the batch
+ * is being made, not when it is started (user, 2026-12-19). Material kept
+ * loose for other recipes is not filled, so it goes into none.
+ */
+function applyRetort(batch, body, retorts) {
+  if (isLooseBatch(batch)) {
+    Object.assign(batch, { retort: '', retortCycle: '' });
+    return;
+  }
+  const typed = body.retort || batch.retort || (retorts.length === 1 ? retorts[0] : '');
+  const known = retorts.find((r) => r.toLowerCase() === typed.toLowerCase());
+  // One picked before the list in the settings was changed stays.
+  if (typed && retorts.length && !known && typed !== batch.retort) {
+    throw ApiError.badRequest(`${typed} is not one of the plant's retorts (${retorts.join(', ')})`);
+  }
+  batch.retort = known || typed;
+  if (body.retortCycle !== undefined) batch.retortCycle = body.retortCycle;
+}
+
 /** Writes the form's numbers onto a draft batch (no stock moves yet). */
 async function applyBatchForm(batch, body) {
   const bom = await PmsBom.findById(batch.bom);
@@ -545,6 +551,7 @@ async function applyBatchForm(batch, body) {
   // A form that does not send them leaves the shift and line as they were.
   if (body.shift) batch.shift = body.shift;
   if (body.line) batch.line = body.line;
+  applyRetort(batch, body, (await Setting.getGlobal()).pms.retorts || []);
   batch.plannedKg = plannedKg;
   batch.note = body.note;
   batch.uses = uses;
@@ -603,6 +610,7 @@ const postBatch = asyncHandler(async (req, res) => {
     if (!used.length) throw ApiError.badRequest('Enter what was used to make this batch');
     if (setting.pms.shifts?.length && !doc.shift) throw ApiError.badRequest('Choose the shift that made this batch');
     if (setting.pms.lines?.length && !doc.line) throw ApiError.badRequest('Choose the line this batch ran on');
+    if (setting.pms.retorts?.length && !doc.retort && made.some((o) => !o.loose)) throw ApiError.badRequest('Choose the retort the pouches went into');
 
     // Everything used comes off the floor first (what was taken when the batch
     // started), oldest expiry first, and anything more straight from the RM store.

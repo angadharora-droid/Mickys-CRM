@@ -83,8 +83,8 @@ const pmsBatchSchema = new mongoose.Schema(
     // Which shift made it and on which line (the lists are in the plant settings).
     shift: { type: String, trim: true, default: '' },
     line: { type: String, trim: true, default: '' },
-    // The retort its pouches go into and the cycle number, picked when the
-    // batch is started (user, 2026-12-15) — the Daily Production Report's
+    // The retort its pouches go into and the cycle number, picked while the
+    // batch is being made (user, 2026-12-19) — the Daily Production Report's
     // retort section starts from these.
     retort: { type: String, trim: true, default: '' },
     retortCycle: { type: String, trim: true, default: '' },

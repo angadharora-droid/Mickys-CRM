@@ -251,7 +251,7 @@ export default function PlantSettings() {
               <Field label="Lines" htmlFor="pms-lines" error={errors.lines} hint="The filling lines or kettles a batch can run on. Leave empty to take the line off the form.">
                 <Input id="pms-lines" className="h-11 sm:h-10" value={form.lines} onChange={set('lines')} disabled={off} placeholder="Line 1, Line 2" autoComplete="off" aria-invalid={Boolean(errors.lines)} />
               </Field>
-              <Field label="Retorts" htmlFor="pms-retorts" error={errors.retorts} hint="The retorts a batch can go into — picked when the batch is started. Leave empty to take it off the form.">
+              <Field label="Retorts" htmlFor="pms-retorts" error={errors.retorts} hint="The retorts a batch can go into — picked on the batch form while the batch is being made. Leave empty to take it off the form.">
                 <Input id="pms-retorts" className="h-11 sm:h-10" value={form.retorts} onChange={set('retorts')} disabled={off} placeholder="Retort 1, Retort 2" autoComplete="off" aria-invalid={Boolean(errors.retorts)} />
               </Field>
             </div>

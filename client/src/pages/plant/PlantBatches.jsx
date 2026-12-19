@@ -61,7 +61,9 @@ function Choice({ id, label, options, value, onChange }) {
  * in for the batch size; production changes what it is really using, and on
  * Start the batch gets its number and that material is asked from the RM
  * store (the material indent). The batch waits until the store gives it —
- * without that it cannot be filled in (user, 2026-12-15).
+ * without that it cannot be filled in (user, 2026-12-15). Pouch sizes and the
+ * retort are not asked here: they are filled in while the batch is being made
+ * (user, 2026-12-19).
  *
  * `planned` ({ bom, name, leftKg }) starts what today's plan still asks of a
  * product: all of it in one go — 600 kg is one batch, not six (user,
@@ -76,12 +78,9 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
   const [date, setDate] = useState(todayIst());
   const [kg, setKg] = useState('');
   const [using, setUsing] = useState({});
-  const [lists, setLists] = useState({ shifts: [], lines: [], retorts: [] });
+  const [lists, setLists] = useState({ shifts: [], lines: [] });
   const [shift, setShift] = useState('');
   const [line, setLine] = useState('');
-  // The retort its pouches go into and the cycle number (user, 2026-12-15).
-  const [retort, setRetort] = useState('');
-  const [cycle, setCycle] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -90,13 +89,11 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
     setError(''); setDate(fixedDate || todayIst()); setRecipes(null); setUsing({});
     api.get('/pms/batches/recipes')
       .then((res) => {
-        const { shifts = [], lines = [], retorts = [], nextCycle = '' } = res.data.meta || {};
-        setLists({ shifts, lines, retorts });
-        // A plant with one shift, line or retort is not asked to pick it.
+        const { shifts = [], lines = [] } = res.data.meta || {};
+        setLists({ shifts, lines });
+        // A plant with one shift or line is not asked to pick it.
         setShift(shifts.length === 1 ? shifts[0] : '');
         setLine(lines.length === 1 ? lines[0] : '');
-        setRetort(retorts.length === 1 ? retorts[0] : '');
-        setCycle(nextCycle);
         setRecipes(res.data.data);
         const pick = planned ? res.data.data.find((r) => r._id === String(planned.bom)) : res.data.data.length === 1 ? res.data.data[0] : null;
         setBom(pick?._id || '');
@@ -107,9 +104,6 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
 
   const recipe = recipes?.find((r) => r._id === bom);
   const scale = recipe?.batchSizeKg > 0 && num(kg) > 0 ? num(kg) / recipe.batchSizeKg : 1;
-  // Material kept loose for other recipes is not filled into pouches, so it goes into no retort.
-  const fills = (recipe?.outputs || []).some((o) => !o.loose);
-  const askRetort = fills && lists.retorts.length > 0;
   const over = planned && !anyKg && num(kg) > planned.leftKg + 0.0005;
   // The recipe's quantity for these kilos; what is typed overrides it. Pouches
   // of another product are opened whole.
@@ -131,12 +125,11 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
     if (over) return setError(`Only ${fmtQty(planned.leftKg, 'kg')} is left to make today. Ask the production head if more is needed.`);
     if (!planned && lists.shifts.length && !shift) return setError('Choose the shift');
     if (!planned && lists.lines.length && !line) return setError('Choose the line');
-    if (askRetort && !retort) return setError('Choose the retort');
     if (anyShort) return setError('There is not enough of the material marked in red. Get it first, or make fewer kilos.');
     setBusy(true);
     try {
       const res = await api.post('/pms/batches', {
-        bom, date, plannedKg: kg, shift, line, retort: askRetort ? retort : '', retortCycle: askRetort ? cycle.trim() : '',
+        bom, date, plannedKg: kg, shift, line,
         uses: lines.map((l) => ({ item: l.item, qty: l.qty })),
       });
       toast.success(res.data.message);
@@ -203,22 +196,6 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
                     : <>Everything left for today, made in one go as one batch.</>}
                   {' '}Batch number starts <span className="font-mono font-semibold text-foreground">{recipe.batchPrefix}</span>.
                 </p>
-              </div>
-            )}
-            {askRetort && (
-              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
-                {lists.retorts.length > 1 ? (
-                  <Field label="Retort" htmlFor="start-retort" required>
-                    <Choice id="start-retort" label="Retort" options={lists.retorts} value={retort} onChange={(v) => { setRetort(v); setError(''); }} />
-                  </Field>
-                ) : (
-                  <Field label="Retort" htmlFor="start-retort">
-                    <p id="start-retort" className="flex h-10 items-center text-sm font-medium">{retort}</p>
-                  </Field>
-                )}
-                <Field label="Retort cycle no." htmlFor="start-cycle" hint="As on the production report">
-                  <Input id="start-cycle" className="h-10" value={cycle} maxLength={20} autoComplete="off" onChange={(e) => setCycle(e.target.value)} />
-                </Field>
               </div>
             )}
             {recipe && (
@@ -440,7 +417,7 @@ const Stat = ({ label, value, sub }) => (
 const BLANK_CYCLE = { retort: '', cycleNo: '', item: '', start: '', end: '', pouches: '' };
 const timeOk = (t) => !t || /^\d{1,2}:\d{2}$/.test(t);
 
-/** The report as the form holds it; a new one starts from the retort picked at the start. */
+/** The report as the form holds it; a new one starts from the retort picked on the batch. */
 function reportForm(doc) {
   const r = doc.report || {};
   const single = doc.outputs.length === 1 ? String(doc.outputs[0].item?._id || doc.outputs[0].item) : '';
@@ -674,6 +651,10 @@ export function BatchForm() {
   const [note, setNote] = useState('');
   const [shift, setShift] = useState('');
   const [line, setLine] = useState('');
+  // The retort its pouches go into and the cycle number: picked here, while
+  // the batch is being made, not when it is started (user, 2026-12-19).
+  const [retort, setRetort] = useState('');
+  const [cycle, setCycle] = useState('');
   const [uses, setUses] = useState([]);
   const [outs, setOuts] = useState([]);
   const [errors, setErrors] = useState({});
@@ -695,6 +676,10 @@ export function BatchForm() {
       setNote(d.note || '');
       setShift(d.shift || '');
       setLine(d.line || '');
+      const { retorts: known = [], nextCycle = '' } = res.data.meta || {};
+      setRetort(d.retort || (known.length === 1 ? known[0] : ''));
+      // The day's next cycle, until this form is saved with its own.
+      setCycle(d.retortCycle || (d.retort ? '' : nextCycle));
       setUses(d.uses.filter((u) => u.item).map((u) => ({
         key: newKey(), item: u.item, qty: u.qty === 0 && u.plannedQty === 0 ? '' : String(u.qty),
         // The recipe's quantity for one kg of batch, so a changed batch size rescales it.
@@ -758,8 +743,13 @@ export function BatchForm() {
 
   const shifts = meta?.shifts || [];
   const lines = meta?.lines || [];
+  const retorts = meta?.retorts || [];
+  // Material kept loose for other recipes is not filled into pouches, so it goes into no retort.
+  const askRetort = fills && (retorts.length > 0 || Boolean(retort));
   const body = () => ({
     date, plannedKg: kg, note: note.trim(), shift, line,
+    // A cycle number belongs to a retort: without one picked it is not kept.
+    retort: askRetort ? retort : '', retortCycle: askRetort && retort ? cycle.trim() : '',
     uses: uses.filter((u) => u.item).map((u) => ({ item: u.item._id, qty: num(u.qty) })),
     outputs: outs.map((o) => ({ item: o.id, goodQty: num(o.good), rejectedQty: num(o.rejected), rejectReason: o.reason.trim(), sampleQty: num(o.sample), pouchQty: o.pouchQty === '' ? undefined : num(o.pouchQty), checks: o.checks })),
   });
@@ -791,6 +781,7 @@ export function BatchForm() {
     if (!(num(kg) > 0)) found.kg = 'Enter the kilos cooked';
     if (shifts.length && !shift) found.shift = 'Choose the shift that made this batch';
     if (lines.length && !line) found.line = 'Choose the line this batch ran on';
+    if (retorts.length && !retort && outs.some((o) => !o.loose && filledOf(o) > 0)) found.retort = 'Choose the retort the pouches went into';
     const used = uses.filter((u) => u.item && num(u.qty) > 0);
     if (used.length === 0) found.uses = 'Enter what was used to make this batch';
     for (const u of used) if (num(u.qty) > onFloor(u.item._id) + 0.0005) found[u.key] = `Only ${fmtQty(onFloor(u.item._id), u.item.unit)} is in stock — get more first, or enter less`;
@@ -857,7 +848,7 @@ export function BatchForm() {
       <BackLink to="/plant/production">Production</BackLink>
       <PageHeader showTitle
         title={<span className="font-mono">{doc.number}</span>}
-        description={`${doc.bomName} · recipe version ${doc.bomVersion}${!editable && shiftLine(doc) ? ` · ${shiftLine(doc)}` : ''}${doc.retort ? ` · ${doc.retort}${doc.retortCycle ? `, cycle ${doc.retortCycle}` : ''}` : ''} · ${requested ? `asked by ${doc.createdBy?.name || 'someone'}` : draft ? `started by ${doc.createdBy?.name || 'someone'}` : doc.postedBy ? `posted by ${doc.postedBy.name} on ${fmtPaperDate(doc.postedAt)}` : `started by ${doc.createdBy?.name || 'someone'}`}`}
+        description={`${doc.bomName} · recipe version ${doc.bomVersion}${!editable && shiftLine(doc) ? ` · ${shiftLine(doc)}` : ''}${!editable && doc.retort ? ` · ${doc.retort}${doc.retortCycle ? `, cycle ${doc.retortCycle}` : ''}` : ''} · ${requested ? `asked by ${doc.createdBy?.name || 'someone'}` : draft ? `started by ${doc.createdBy?.name || 'someone'}` : doc.postedBy ? `posted by ${doc.postedBy.name} on ${fmtPaperDate(doc.postedAt)}` : `started by ${doc.createdBy?.name || 'someone'}`}`}
       >
         <PaperStatus kind="batch" status={doc.status} />
         {signOff === 'pending' && <Chip tone="warn" icon={Clock}>To sign off</Chip>}
@@ -942,6 +933,18 @@ export function BatchForm() {
                     <Choice id="batch-line-pick" label="Line" options={lines} value={line} onChange={(v) => { setLine(v); setErrors((er) => ({ ...er, line: undefined })); }} />
                   </div>
                 </Field>
+              )}
+              {askRetort && (
+                <>
+                  <Field label="Retort" htmlFor="batch-retort" error={errors.retort} className="col-span-2 sm:col-span-1">
+                    <div id="batch-retort" tabIndex={-1} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                      <Choice id="batch-retort-pick" label="Retort" options={retorts} value={retort} onChange={(v) => { setRetort(v); setErrors((er) => ({ ...er, retort: undefined })); }} />
+                    </div>
+                  </Field>
+                  <Field label="Retort cycle no." htmlFor="batch-cycle" hint="As on the production report" className="col-span-2 sm:col-span-1">
+                    <Input id="batch-cycle" className="h-11 sm:h-10" value={cycle} maxLength={20} autoComplete="off" onChange={(e) => setCycle(e.target.value)} />
+                  </Field>
+                </>
               )}
             </CardContent>
           </Card>
