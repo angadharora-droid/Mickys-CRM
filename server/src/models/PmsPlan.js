@@ -6,13 +6,17 @@ const mongoose = require('mongoose');
  *
  *   what will we sell      demand per saleable item — the average of the last
  *                          three months plus the open orders
- *   what must we make      the planner decides and types it (user, 2026-12-19);
- *                          demand + what to keep, less what is in the store, is
- *                          shown beside it as a suggestion and never filled in
- *                          → pouches to fill → kilos of each recipe to cook
- *   what must we buy       the recipes give the raw and packing material those
- *                          kilos need; less what is in the plant and already
- *                          on its way → the indent to purchase
+ *   what must we make      the planner decides and types it, in kilos of each
+ *                          product (user, 2026-12-19); demand + what to keep,
+ *                          less what is in the store, is shown beside it as a
+ *                          suggestion and never filled in
+ *   what must we buy       the recipes give the material those kilos need;
+ *                          less what is in the plant and already on its way →
+ *                          the indent to purchase
+ *
+ * Pouch sizes are no part of the plan (user, 2026-12-19): production fills
+ * them in while the batch is made. So the empty pouches to buy are not known
+ * here either; the plan only shows how many there are.
  *
  * Everything is planned in kilos, not batches (user, 2026-12-19): 600 kg of a
  * product is made in one go. Plans made before that carry `batches`; they are
@@ -57,11 +61,9 @@ const productSchema = new mongoose.Schema(
     forPacking: { type: Number, default: 0 },
     // SFG: pouches other recipes on this plan take as an ingredient.
     forCooking: { type: Number, default: 0 },
-    // SFG: pouches to fill. FG: boxes to pack.
+    suggestedMake: { type: Number, default: null }, // pouches that would cover it; null on plans where toMake was filled in by the system
+    // Older plans, made in pouches: what to fill, and what the kilos then give.
     toMake: { type: Number, default: 0 },
-    suggestedMake: { type: Number, default: null }, // null on older plans, where toMake was filled in by the system
-    // SFG: good pouches the planned kilos are expected to give (whole kilos
-    // are cooked, so this is toMake or a little over).
     planned: { type: Number, default: 0 },
   },
   { _id: false }
@@ -76,11 +78,13 @@ const recipeSchema = new mongoose.Schema(
     batchSizeKg: { type: Number, default: 0 },
     expectedWastagePct: { type: Number, default: 0 },
     kgNeeded: { type: Number, default: 0 }, // good kg the plan asks of it
-    // Kilos to cook in the month: what is needed plus the expected loss, in
-    // whole kilos. They follow "To make"; nobody types them (user, 2026-12-19).
+    // Kilos to cook the planner typed; null on older plans, made in pouches.
+    makeKg: { type: Number, default: null },
+    suggestedKg: { type: Number, default: 0 }, // what would cover demand and what to keep, the loss included
+    // Kilos to cook in the month: what was typed, or for material other
+    // recipes use, what they need of it.
     kg: { type: Number, default: null },
     kgSet: { type: Boolean, default: false }, // older plans: typed by the planner
-    suggestedKg: { type: Number, default: 0 }, // older plans
     plannedKg: { type: Number, default: 0 }, // good kg those kilos should give
     // Part of kgNeeded that goes into other recipes, not into sales.
     forCookingKg: { type: Number, default: 0 },
@@ -109,6 +113,9 @@ const materialSchema = new mongoose.Schema(
     toBuy: { type: Number, default: 0 },
     rate: { type: Number, default: 0 }, // what the item costs today
     value: { type: Number, default: 0 }, // toBuy at that rate
+    // An empty pouch one of the products can go into. How many is production's
+    // choice of size, so only the stock is shown and none is asked for.
+    pouch: { type: Boolean, default: false },
   },
   { _id: false }
 );

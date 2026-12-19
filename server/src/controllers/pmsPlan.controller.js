@@ -67,7 +67,6 @@ const summary = (doc, user) => {
     _id: o._id, number: o.number, month: o.month, monthLabel: planner.monthLabel(o.month), status: o.status, note: o.note,
     returnNote: o.returnNote,
     totals: canSeeCost(user) ? o.totals : { ...o.totals, toBuyValue: undefined },
-    products: o.products.filter((p) => p.toMake > 0).length,
     warnings: (o.warnings || []).length,
     createdBy: o.createdBy, submittedAt: o.submittedAt, decidedBy: o.decidedBy, decidedAt: o.decidedAt,
     purchaseIndent: o.purchaseIndent?.number ? { _id: o.purchaseIndent._id, number: o.purchaseIndent.number, status: o.purchaseIndent.status } : null,
@@ -105,11 +104,15 @@ async function loadPlan(id) {
   const doc = await PmsPlan.findById(id);
   if (!doc) throw ApiError.notFound('Plan not found');
   planner.inKilos(doc);
-  // A draft from when the system filled in what to make, or kilos were typed
-  // apart from it: it opens the way plans are made now (user, 2026-12-19).
-  // Saved with the planner's next change.
-  if (doc.status === 'draft' && (doc.products.some((p) => p.suggestedMake === null) || doc.recipes.some((r) => r.kgSet))) await planner.workOut(doc);
+  // A draft made in pouches opens in kilos, the way plans are made now (user,
+  // 2026-12-19). Saved with the planner's next change.
+  if (doc.status === 'draft' && doc.recipes.some((r) => r.makeKg === null)) await planner.workOut(doc);
   return doc;
+}
+
+/** A page left open since the plan was made in pouches would lose what was typed on it. */
+function assertInKilos(body) {
+  if (body.products) throw ApiError.badRequest('The plan is made in kilos now. Refresh this page, then type the kilos');
 }
 
 async function respond(res, doc, user, message, status = 200) {
@@ -159,6 +162,7 @@ const startPlan = asyncHandler(async (req, res) => {
 const savePlan = asyncHandler(async (req, res) => {
   const doc = await loadPlan(req.params.id);
   if (doc.status !== 'draft') throw ApiError.badRequest(doc.status === 'pending' ? 'This plan is with management — it cannot be changed until it comes back' : 'This plan is closed');
+  assertInKilos(req.body);
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
   await doc.save();
@@ -169,6 +173,7 @@ const savePlan = asyncHandler(async (req, res) => {
 const submitPlan = asyncHandler(async (req, res) => {
   const doc = await loadPlan(req.params.id);
   if (doc.status !== 'draft') throw ApiError.badRequest('This plan has already been sent');
+  assertInKilos(req.body);
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
   if (!(doc.totals.kg > 0)) {

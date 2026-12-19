@@ -369,16 +369,14 @@ const pmsCountRecountSchema = z.object({ note: text(300), lines: z.array(objectI
 
 // ---------- Monthly plan ----------
 const planMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
-// What to make: blank is none. A line that does not say is left as it was.
-const planMake = z.preprocess((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v)), z.number().min(0).max(100000000).nullable().optional());
+// Kilos to make: blank is none. A product that is not sent is left as it was.
+const planKg = z.preprocess((v) => (v === '' || v === null ? 0 : Number(v)), z.number().min(0).max(10000000));
 const dayKg = num(z.number().min(0).max(1000000));
 const pmsPlanStartSchema = z.object({ month: planMonth, note: text(300) });
 const pmsPlanSaveSchema = z.object({
   note: z.string().trim().max(300).optional(),
-  products: z
-    .array(z.object({ item: objectId, toMake: planMake }))
-    .max(3000)
-    .optional(),
+  recipes: z.array(z.object({ bom: objectId, kg: planKg })).max(500).optional(),
+  products: z.any().optional(), // a page from before the plan was made in kilos: told to refresh
 });
 // One day of the plan: everything cooked on it.
 const pmsPlanDaySchema = z.object({ rows: z.array(z.object({ bom: objectId, kg: dayKg })).max(200) });

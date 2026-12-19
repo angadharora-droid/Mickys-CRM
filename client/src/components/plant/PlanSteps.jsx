@@ -56,14 +56,7 @@ export function PlanSteps({ step, steps, onStep }) {
 // Step 1: what to make
 // ---------------------------------------------------------------------------
 
-/** Kilos to cook for the pouches typed for one product, its loss included. */
-export function kilosOf(recipe, items, make) {
-  const filled = items.reduce((s, p) => s + ((Number(make[p.item._id]) || 0) * p.packGrams) / 1000, 0);
-  const keep = 1 - Math.min(Math.max(recipe.expectedWastagePct || 0, 0), 99) / 100;
-  return Math.ceil(filled / keep - 1e-9);
-}
-
-/** The products that can be planned, each with its pouch sizes, biggest first. */
+/** The products that can be planned, each with the pouches it is filled into. */
 export function productLines(doc) {
   const of = new Map();
   for (const p of doc.products) {
@@ -71,156 +64,172 @@ export function productLines(doc) {
     if (!of.has(p.bomRoot)) of.set(p.bomRoot, []);
     of.get(p.bomRoot).push(p);
   }
-  return doc.recipes
-    .filter((r) => of.has(r.bomRoot))
-    .map((r) => ({ recipe: r, items: of.get(r.bomRoot).sort((a, b) => b.packGrams - a.packGrams) }));
+  return doc.recipes.filter((r) => of.has(r.bomRoot)).map((r) => ({ recipe: r, items: of.get(r.bomRoot) }));
 }
 
-/** What one product sells, holds and is asked for, size by size: shown while its boxes are being filled in. */
-function ProductFigures({ doc, line }) {
-  if (!line) {
-    return (
-      <p className="px-5 py-8 text-center text-sm text-muted-foreground">Press a box to see here what that product sells and what is in stock.</p>
-    );
-  }
-  const { recipe, items } = line;
-  const rows = [
-    { label: 'Sells in a month', of: (p) => p.avgQty, always: true },
-    { label: 'Open orders', of: (p) => p.openQty },
-    { label: 'To keep in stock', of: (p) => p.safety },
-    { label: 'Other recipes use', of: (p) => p.forCooking },
-    { label: 'In stock now', of: (p) => p.stock, always: true },
-  ].filter((r) => r.always || items.some((p) => r.of(p) > 0));
-  return (
-    <>
-      <div className="border-b px-5 py-4">
-        <p className="font-semibold leading-snug">{recipe.name}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">In pouches. Monthly sale is the average of {doc.historyLabels.join(', ')}.</p>
-      </div>
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="text-xs text-muted-foreground">
-            <th className="px-5 py-2 text-left font-medium"><span className="sr-only">Figure</span></th>
-            {items.map((p) => <th key={p.item._id} scope="col" className="whitespace-nowrap px-1 py-2 text-right font-medium last:pr-4">{sizeText(p.packGrams)}</th>)}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.label} className="border-t">
-              <th scope="row" className="px-5 py-2 text-left text-xs font-normal leading-tight">{r.label}</th>
-              {items.map((p) => <td key={p.item._id} className="px-1 py-2 text-right tabular-nums last:pr-4">{r.of(p) ? fmtQty(r.of(p)) : dash}</td>)}
-            </tr>
-          ))}
-          <tr className="border-t bg-muted/40 font-semibold">
-            <th scope="row" className="px-5 py-2 text-left text-xs leading-tight">Suggested to make</th>
-            {items.map((p) => <td key={p.item._id} className="px-1 py-2 text-right tabular-nums last:pr-4">{p.suggestedMake ? fmtQty(p.suggestedMake) : dash}</td>)}
-          </tr>
-        </tbody>
-      </table>
-      <p className="border-t px-5 py-3 text-xs text-muted-foreground">The suggestion only tops the stock up to what is needed. What to make is for you to decide.</p>
-    </>
-  );
-}
+/** A figure kept in pouches, over all the sizes of a product, in whole kilos. */
+const inKg = (items, of) => Math.round(items.reduce((s, p) => s + ((of(p) || 0) * p.packGrams) / 1000, 0));
 
-/** One line per product, one box per pouch size. Nothing is filled in beforehand. */
+/**
+ * One line per product and one box: the kilos to make. Pouch sizes are not
+ * asked for here; production fills them in while the batch is made (user,
+ * 2026-12-19). Nothing is filled in beforehand, the suggestion only stands beside.
+ */
 export function WhatToMake({ doc, make, onType, locked }) {
   const [at, setAt] = useState('');
   const [search, setSearch] = useState('');
   const grid = useRef(null);
-  const lines = useMemo(() => productLines(doc), [doc]);
-  // A column for each size two or more products come in; a size of its own is named beside its box.
-  const sizes = useMemo(() => {
-    const count = new Map();
-    for (const l of lines) for (const p of l.items) if (p.packGrams > 0) count.set(p.packGrams, (count.get(p.packGrams) || 0) + 1);
-    return [...count].filter(([, n]) => n > 1).map(([g]) => g).sort((a, b) => b - a).slice(0, 5);
-  }, [lines]);
-  const odd = (p) => !sizes.includes(p.packGrams);
-  const anyOdd = lines.some((l) => l.items.some(odd));
+  const lines = useMemo(() => productLines(doc).map(({ recipe, items }) => ({
+    root: recipe.bomRoot,
+    name: recipe.name,
+    find: [recipe.name, ...items.map((p) => p.item.name)].join(' ').toLowerCase(),
+    stock: inKg(items, (p) => p.stock),
+    keep: inKg(items, (p) => p.safety),
+    sells: inKg(items, (p) => p.avgQty),
+    ordered: inKg(items, (p) => p.openQty),
+    used: inKg(items, (p) => p.forCooking),
+    suggested: recipe.suggestedKg,
+  })), [doc]);
   const noRecipe = doc.products.filter((p) => p.item && !p.bomRoot);
   const q = search.trim().toLowerCase();
-  const shown = lines.filter((l) => !q || l.recipe.name.toLowerCase().includes(q) || l.items.some((p) => p.item.name.toLowerCase().includes(q)));
+  const shown = lines.filter((l) => !q || l.find.includes(q));
 
-  /** Enter and the arrows walk down and up a column, as in a spreadsheet. */
+  /** Enter and the arrows walk down and up the boxes, as in a spreadsheet. */
   const walk = (e) => {
     const by = { Enter: 1, ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!by) return;
     e.preventDefault();
-    const boxes = [...grid.current.querySelectorAll(`input[data-size="${e.currentTarget.dataset.size}"]`)];
+    const boxes = [...grid.current.querySelectorAll('input')];
     const next = boxes[boxes.indexOf(e.currentTarget) + by];
     if (next) { next.focus(); next.select(); }
   };
-  const box = (p, named) => {
-    const value = make[p.item._id] ?? '';
-    return (
-      <div key={p.item._id} className="ml-auto w-20">
-        <Input
-          value={value} inputMode="numeric" autoComplete="off" maxLength={8} readOnly={locked} data-size={named ? 'odd' : p.packGrams}
-          aria-label={`${p.item.name}, pouches to make`} onKeyDown={walk} onFocus={() => setAt(p.bomRoot)}
-          onChange={(e) => onType(p.item._id, e.target.value.replace(/\D/g, ''))}
-          className={cn('h-10 text-right tabular-nums', Number(value) > 0 && 'border-primary bg-primary/5 font-semibold')}
-        />
-        <p className="mt-0.5 text-right text-[11px] tabular-nums text-muted-foreground">{named ? `${sizeText(p.packGrams)} · ` : ''}{fmtQty(p.stock)} in stock</p>
-      </div>
-    );
-  };
+  const figure = (kg, note) => (
+    <>
+      {kg > 0 ? kgText(kg) : dash}
+      {note && <span className="block text-xs text-muted-foreground">{note}</span>}
+    </>
+  );
 
   return (
-    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_17rem] 2xl:grid-cols-[minmax(0,1fr)_20rem]">
-      <Card>
-        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
-          <div>
-            <CardTitle>How many pouches do you want made?</CardTitle>
-            <CardDescription className="mt-1">Type the number under the pouch size. Leave a box empty for none.</CardDescription>
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
+        <div>
+          <CardTitle>How many kilos do you want made?</CardTitle>
+          <CardDescription className="mt-1">Type the kilos of each product. Leave the box empty for none. Pouch sizes are filled in later, during production.</CardDescription>
+        </div>
+        <Input type="search" className="h-10 w-full sm:w-52" value={search} placeholder="Find a product" aria-label="Find a product" onChange={(e) => setSearch(e.target.value)} />
+      </CardHeader>
+      <CardContent className="p-0">
+        {lines.length === 0 ? (
+          <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">No recipe is approved yet, so nothing can be planned. <Link to="/plant/recipes" className="font-medium text-primary hover:underline">Open Recipes</Link></p>
+        ) : shown.length === 0 ? (
+          <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">No product matches your search.</p>
+        ) : (
+          <div ref={grid} className="border-t [&>div]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-muted">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Product</TableHead>
+                  <TableHead className="text-right">Sells in a month</TableHead>
+                  <TableHead className="text-right">In stock</TableHead>
+                  <TableHead className="text-right">Suggested</TableHead>
+                  <TableHead className="w-44 text-right">Kilos to make</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {shown.map((l) => {
+                  const value = make[l.root] ?? '';
+                  return (
+                    <TableRow key={l.root} className={cn(at === l.root && 'bg-primary/5 hover:bg-primary/5')}>
+                      <TableCell className="font-medium leading-snug">
+                        {l.name}
+                        {l.used > 0 && <span className="block text-xs font-normal text-muted-foreground">Other recipes on this plan use {kgText(l.used)}</span>}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">{figure(l.sells, l.ordered > 0 && `+ ${kgText(l.ordered)} on order`)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">{figure(l.stock, l.keep > 0 && `keep ${kgText(l.keep)}`)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums text-muted-foreground">{figure(l.suggested)}</TableCell>
+                      <TableCell className="py-2">
+                        <div className="ml-auto flex w-32 items-center gap-2">
+                          <Input
+                            value={value} inputMode="numeric" autoComplete="off" maxLength={7} readOnly={locked} aria-label={`${l.name}, kilos to make`}
+                            onKeyDown={walk} onFocus={() => setAt(l.root)} onChange={(e) => onType(l.root, e.target.value.replace(/\D/g, ''))}
+                            className={cn('h-10 text-right tabular-nums', Number(value) > 0 && 'border-primary bg-primary/5 font-semibold')}
+                          />
+                          <span className="text-sm text-muted-foreground" aria-hidden="true">kg</span>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
           </div>
-          <Input type="search" className="h-10 w-full sm:w-52" value={search} placeholder="Find a product" aria-label="Find a product" onChange={(e) => setSearch(e.target.value)} />
-        </CardHeader>
-        <CardContent className="p-0">
-          {lines.length === 0 ? (
-            <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">No recipe is approved yet, so nothing can be planned. <Link to="/plant/recipes" className="font-medium text-primary hover:underline">Open Recipes</Link></p>
-          ) : shown.length === 0 ? (
-            <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">No product matches your search.</p>
-          ) : (
-            <div ref={grid} className="border-t [&>div]:overflow-visible [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-muted">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Product</TableHead>
-                    {sizes.map((g) => <TableHead key={g} className="text-right">{sizeText(g)}</TableHead>)}
-                    {anyOdd && <TableHead className="text-right">Other size</TableHead>}
-                    <TableHead className="text-right">Kilos to cook</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {shown.map((l) => {
-                    const kg = kilosOf(l.recipe, l.items, make);
-                    return (
-                      <TableRow key={l.recipe.bomRoot} className={cn(at === l.recipe.bomRoot && 'bg-primary/5 hover:bg-primary/5')}>
-                        <TableCell className="font-medium leading-snug">{l.recipe.name}</TableCell>
-                        {sizes.map((g) => <TableCell key={g} className="px-2 py-2 align-top">{l.items.filter((p) => p.packGrams === g).map((p) => box(p))}</TableCell>)}
-                        {anyOdd && <TableCell className="px-2 py-2 align-top">{l.items.filter(odd).map((p) => box(p, true))}</TableCell>}
-                        <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">{kg > 0 ? kgText(kg) : dash}</TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-          {noRecipe.length > 0 && (
-            <p className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
-              Not on this list, because no recipe is approved for {noRecipe.length === 1 ? 'it' : 'them'}: {noRecipe.slice(0, 6).map((p) => p.item.name).join(', ')}{noRecipe.length > 6 ? ` and ${noRecipe.length - 6} more` : ''}.
-            </p>
-          )}
-        </CardContent>
-      </Card>
-      <Card className="order-first overflow-hidden xl:sticky xl:top-4 xl:order-none"><ProductFigures doc={doc} line={lines.find((l) => l.recipe.bomRoot === at)} /></Card>
-    </div>
+        )}
+        {lines.length > 0 && (
+          <p className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
+            Sells in a month is the average of {doc.historyLabels.join(', ')}. The suggestion is what each pouch size is short of for that, for open orders and for what to keep in stock. What to make is for you to decide.
+          </p>
+        )}
+        {noRecipe.length > 0 && (
+          <p className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
+            Not on this list, because no recipe is approved for {noRecipe.length === 1 ? 'it' : 'them'}: {noRecipe.slice(0, 6).map((p) => p.item.name).join(', ')}{noRecipe.length > 6 ? ` and ${noRecipe.length - 6} more` : ''}.
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
 // ---------------------------------------------------------------------------
 // Step 3: the plan on one page
 // ---------------------------------------------------------------------------
+
+/**
+ * The empty pouches the products can go into. Which size is filled is settled
+ * in production, so the plan cannot say how many to buy; it shows what is there.
+ */
+function EmptyPouches({ rows }) {
+  const [all, setAll] = useState(false);
+  const here = (m) => m.inStore + m.onFloor + m.inQc;
+  const coming = (m) => m.onOrder + m.onIndent;
+  const none = rows.filter((m) => here(m) + coming(m) <= 0);
+  const list = all ? rows : none;
+  return (
+    <Card className="overflow-hidden">
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
+        <div>
+          <CardTitle>Empty pouches</CardTitle>
+          <CardDescription className="mt-1">
+            Not in the buying list, because the pouch size is chosen in production. {none.length ? `${plural(none.length, 'kind')} of pouch for these products ${none.length === 1 ? 'has' : 'have'} none in the plant or on the way.` : 'Every kind these products use is in the plant or on its way.'}
+          </CardDescription>
+        </div>
+        {rows.length > none.length && <Button variant="outline" size="sm" onClick={() => setAll((v) => !v)}>{all ? (none.length ? 'Show only those with none' : 'Hide the pouches') : `Show all ${rows.length} pouches`}</Button>}
+      </CardHeader>
+      {list.length > 0 && (
+        <CardContent className="border-t p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Pouch</TableHead>
+                <TableHead className="text-right">In the plant</TableHead>
+                <TableHead className="text-right">On its way</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {list.map((m) => (
+                <TableRow key={m.item._id}>
+                  <TableCell className="font-medium">{m.item.name}</TableCell>
+                  <TableCell className="text-right tabular-nums">{here(m) > 0 ? fmtQty(here(m), m.item.unit) : coming(m) > 0 ? dash : <Chip tone="warn">None</Chip>}</TableCell>
+                  <TableCell className="text-right tabular-nums">{coming(m) > 0 ? fmtQty(coming(m), m.item.unit) : dash}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      )}
+    </Card>
+  );
+}
 
 /** The whole plan to read through: what is made and when, and what is bought for it. */
 export function PlanCheck({ doc, meta, onPlace }) {
@@ -233,8 +242,10 @@ export function PlanCheck({ doc, meta, onPlace }) {
   const toPlace = rows.filter((r) => r.left > 0.1);
   const over = stand.filter((r) => r.left < -0.1);
   const items = new Map(productLines(doc).map((l) => [l.recipe.bomRoot, l]));
-  const toBuy = doc.materials.filter((m) => m.toBuy > 0);
-  const list = all ? doc.materials : toBuy;
+  const materials = doc.materials.filter((m) => !m.pouch);
+  const pouchRows = doc.materials.filter((m) => m.pouch && m.item);
+  const toBuy = materials.filter((m) => m.toBuy > 0);
+  const list = all ? materials : toBuy;
   const checks = [
     ...(toPlace.length ? [{
       key: 'place',
@@ -244,12 +255,14 @@ export function PlanCheck({ doc, meta, onPlace }) {
     ...over.map((r) => ({ key: r.root, text: `The days hold ${kgText(-r.left)} more of ${r.name} than the plan.` })),
     ...doc.warnings.map((w) => ({ key: w, text: w.endsWith('.') ? w : `${w}.` })),
   ];
+  // Only plans made before 2026-12-19 were made in pouches. Where the kilos
+  // were typed apart, what they fill is what is made.
   const pouches = (root) => {
     const l = items.get(root);
     if (!l) return [];
-    // On older plans the kilos could be typed apart: what they fill is what is made.
-    return l.items.map((p) => ({ key: p.item._id, size: p.packGrams, qty: l.recipe.kgSet ? p.planned : p.toMake })).filter((p) => p.qty > 0);
+    return l.items.map((p) => ({ key: p.item._id, size: p.packGrams, qty: l.recipe.kgSet ? p.planned : p.toMake })).filter((p) => p.qty > 0).sort((x, y) => y.size - x.size);
   };
+  const showPouches = rows.some((r) => pouches(r.root).length > 0);
 
   return (
     <div className="space-y-4">
@@ -271,7 +284,7 @@ export function PlanCheck({ doc, meta, onPlace }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Product</TableHead>
-                  <TableHead>Pouches</TableHead>
+                  {showPouches && <TableHead>Pouches</TableHead>}
                   <TableHead className="text-right">Kilos to cook</TableHead>
                   <TableHead>Day</TableHead>
                   {showMade && <TableHead className="text-right">Made so far</TableHead>}
@@ -283,11 +296,15 @@ export function PlanCheck({ doc, meta, onPlace }) {
                   const made = progress.recipes[r.root]?.madeKg || 0;
                   return (
                     <TableRow key={r.root}>
-                      <TableCell className="font-medium">{r.name}</TableCell>
-                      <TableCell className="tabular-nums">
-                        {sizes.length ? sizes.map((s, i) => <Fragment key={s.key}>{i > 0 && ', '}<span className="whitespace-nowrap">{fmtQty(s.qty)} × {sizeText(s.size)}</span></Fragment>)
-                          : <span className="text-muted-foreground">For other recipes</span>}
+                      <TableCell className="font-medium">
+                        {r.name}
+                        {!items.has(r.root) && <span className="block text-xs font-normal text-muted-foreground">For other recipes on this plan</span>}
                       </TableCell>
+                      {showPouches && (
+                        <TableCell className="tabular-nums">
+                          {sizes.length ? sizes.map((s, i) => <Fragment key={s.key}>{i > 0 && ', '}<span className="whitespace-nowrap">{fmtQty(s.qty)} × {sizeText(s.size)}</span></Fragment>) : dash}
+                        </TableCell>
+                      )}
                       <TableCell className="text-right font-semibold tabular-nums">{kgText(r.kg)}</TableCell>
                       <TableCell>{r.days.length ? r.days.map((d) => shortDay(d.date)).join(', ') : <Chip tone="warn">No day yet</Chip>}</TableCell>
                       {showMade && <TableCell className="text-right tabular-nums">{made > 0 ? kgText(made) : dash}</TableCell>}
@@ -300,7 +317,7 @@ export function PlanCheck({ doc, meta, onPlace }) {
         )}
       </Card>
 
-      {doc.materials.length > 0 && (
+      {materials.length > 0 && (
         <Card className="overflow-hidden">
           <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
             <div>
@@ -311,7 +328,7 @@ export function PlanCheck({ doc, meta, onPlace }) {
                   : 'Nothing. Everything is in the plant or on its way.'}
               </CardDescription>
             </div>
-            {doc.materials.length > toBuy.length && <Button variant="outline" size="sm" onClick={() => setAll((v) => !v)}>{all ? 'Show only what to buy' : `Show all ${doc.materials.length} materials`}</Button>}
+            {materials.length > toBuy.length && <Button variant="outline" size="sm" onClick={() => setAll((v) => !v)}>{all ? 'Show only what to buy' : `Show all ${materials.length} materials`}</Button>}
           </CardHeader>
           {list.length > 0 && (
             <CardContent className="border-t p-0">
@@ -351,6 +368,8 @@ export function PlanCheck({ doc, meta, onPlace }) {
           )}
         </Card>
       )}
+
+      {pouchRows.length > 0 && doc.status !== 'cancelled' && <EmptyPouches rows={pouchRows} />}
     </div>
   );
 }

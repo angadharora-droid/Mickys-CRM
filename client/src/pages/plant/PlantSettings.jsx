@@ -70,6 +70,7 @@ export default function PlantSettings() {
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState({});
   const [dirty, setDirty] = useState(false);
+  const [feedsWasOn, setFeedsWasOn] = useState(false);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event) => { event.preventDefault(); event.returnValue = true; };
@@ -80,7 +81,7 @@ export default function PlantSettings() {
   useEffect(() => {
     setLoading(true);
     api.get('/pms/settings')
-      .then((res) => { setForm(toForm(res.data.data)); setCanEdit(Boolean(res.data.meta?.canEdit)); setError(''); })
+      .then((res) => { setForm(toForm(res.data.data)); setFeedsWasOn(Boolean(res.data.data.planFeedsDayEnd)); setCanEdit(Boolean(res.data.meta?.canEdit)); setError(''); })
       .catch((err) => setError(apiError(err)))
       .finally(() => setLoading(false));
   }, [reload]);
@@ -306,7 +307,7 @@ export default function PlantSettings() {
       <Card className="mt-4">
         <CardHeader className="pb-3">
           <CardTitle id="plan" tabIndex={-1}>Monthly plan</CardTitle>
-          <CardDescription>The plan is made in kilos: each product is cooked in one go, on the day it is planned for.</CardDescription>
+          <CardDescription>The plan is made in kilos: each product is cooked in one go, on the day it is planned for. Pouch sizes are filled in during production.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <Field
@@ -315,18 +316,20 @@ export default function PlantSettings() {
           >
             <NumberField id="pms-maxCookKg" unit="kg" value={form.maxCookKg} onChange={set('maxCookKg')} disabled={off} aria-invalid={Boolean(errors.maxCookKg)} />
           </Field>
-          <label htmlFor="pms-planFeedsDayEnd" className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-input p-3 has-[:disabled]:cursor-not-allowed">
-            <Checkbox
-              id="pms-planFeedsDayEnd" className="mt-0.5 h-5 w-5" checked={form.planFeedsDayEnd} disabled={off}
-              onCheckedChange={(v) => { setForm((f) => ({ ...f, planFeedsDayEnd: v === true })); setDirty(true); }}
-            />
-            <span className="text-sm">
-              <span className="font-medium">Write the daily plan as planned production on the Day End Report</span>
-              <span className="mt-0.5 block text-muted-foreground">
-                The Day End Report compares each day&rsquo;s production with a planned figure, typed by hand today. With this on, the approved plan fills it in: the pouches each day&rsquo;s kilos should give, under the pouch item&rsquo;s Tally name — so fill that in on the SFG items first. A figure somebody types on the report is never overwritten.
+          {feedsWasOn && (
+            <label htmlFor="pms-planFeedsDayEnd" className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-input p-3 has-[:disabled]:cursor-not-allowed">
+              <Checkbox
+                id="pms-planFeedsDayEnd" className="mt-0.5 h-5 w-5" checked={form.planFeedsDayEnd} disabled={off}
+                onCheckedChange={(v) => { setForm((f) => ({ ...f, planFeedsDayEnd: v === true })); setDirty(true); }}
+              />
+              <span className="text-sm">
+                <span className="font-medium">Write the daily plan as planned production on the Day End Report</span>
+                <span className="mt-0.5 block text-muted-foreground">
+                  Only plans made earlier, in pouches, can fill it in. Plans are made in kilos now and the pouch sizes are decided in production, so the planned figure is typed on the report. This can be switched off.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          )}
         </CardContent>
       </Card>
 

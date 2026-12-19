@@ -128,7 +128,7 @@ test('only planning and management set a day, in kilos', async (t) => {
   }
   assert.equal((await app.request('planning', 'PUT', path, { rows: [{ bom: rows[0].bom, batches: 6 }] })).status, 400);
   assert.equal((await app.request('planning', 'PUT', path, { rows: [{ bom: rows[0].bom, kg: -5 }] })).status, 400);
-  const line = (toMake) => ({ products: [{ item: rows[0].bom, toMake }] });
+  const line = (kg) => ({ recipes: [{ bom: rows[0].bom, kg }] });
   assert.equal((await app.request('planning', 'PUT', '/plans/64b000000000000000000001', line(-4))).status, 400);
   assert.equal((await app.request('production', 'PUT', '/plans/64b000000000000000000001', line(4))).status, 403);
 });
@@ -149,4 +149,24 @@ test('the days follow what is to be made: whole on one day stays whole, no longe
   const untouched = { daysSet: false, recipes: [recipe('makhani', 900)], days: [day('2027-01-04', 'makhani', 900)] };
   planner.keepDays(untouched);
   assert.deepEqual(untouched.days, [], 'days nobody set are not kept');
+});
+
+test('a draft made in pouches opens in kilos, without what the system had filled in', () => {
+  const size = (bomRoot, packGrams, toMake, more = {}) => ({ item: `${bomRoot}-${packGrams}`, bomRoot, packGrams, toMake, suggestedMake: 0, ...more });
+  const plan = {
+    recipes: [
+      { ...recipe('makhani', 700), expectedWastagePct: 0 }, // typed in two sizes
+      { ...recipe('yellow', 316), expectedWastagePct: 5 }, // the loss is cooked too
+      { ...recipe('white', 450), makeKg: 450 }, // already in kilos
+      { ...recipe('dal', 600), kgSet: true }, // kilos typed beside the pouches
+      recipe('rajma', 200),
+    ],
+    products: [
+      size('makhani', 1000, 600), size('makhani', 250, 400), size('yellow', 1000, 300), size('white', 1000, 9), size('dal', 1000, 5),
+      size('rajma', 1000, 200, { suggestedMake: null }), // filled in by the system, nobody's decision
+    ],
+  };
+  assert.deepEqual([...planner.typedKilos(plan)], [['makhani', 700], ['yellow', 316], ['white', 450], ['dal', 600], ['rajma', 0]]);
+  // A plan that had been sent: somebody stood by every figure on it.
+  assert.equal(planner.typedKilos({ ...plan, submittedAt: new Date() }).get('rajma'), 200);
 });

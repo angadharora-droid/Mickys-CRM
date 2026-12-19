@@ -15,7 +15,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ActionBar, BackLink, Chip, Field, PaperStatus, Segmented } from '@/components/plant/PlantBits';
 import { DAY_VIEWS, DayPlan, MonthCalendar, PlaceBoard, WeekPlan, openingDay, standing } from '@/components/plant/PlanDays';
-import { PlanCheck, PlanSteps, WhatToMake, kilosOf, productLines } from '@/components/plant/PlanSteps';
+import { PlanCheck, PlanSteps, WhatToMake, productLines } from '@/components/plant/PlanSteps';
 import NoteDialog from '@/components/plant/NoteDialog';
 import LoadError, { RecordError } from '@/components/plant/LoadError';
 import {
@@ -238,7 +238,7 @@ export function PlanView() {
     setDoc(d);
     setMeta(payload.meta);
     // Nothing to make is an empty box, not a 0 to rub out first.
-    setMake(Object.fromEntries(d.products.map((p) => [p.item?._id, p.toMake > 0 ? String(p.toMake) : ''])));
+    setMake(Object.fromEntries(d.recipes.map((r) => [r.bomRoot, r.makeKg > 0 ? String(r.makeKg) : ''])));
     setDirty(false);
   }, []);
 
@@ -293,10 +293,7 @@ export function PlanView() {
       setDialog('');
     }
   };
-  // An item without a recipe cannot be made, so it has no box and goes as none.
-  const body = () => ({
-    products: doc.products.filter((p) => p.item).map((p) => ({ item: p.item._id, toMake: p.bomRoot ? make[p.item._id] ?? '' : '' })),
-  });
+  const body = () => ({ recipes: productLines(doc).map((l) => ({ bom: l.recipe.bomRoot, kg: make[l.recipe.bomRoot] ?? '' })) });
   const save = (quiet) => run('save', () => api.put(`/pms/plans/${id}`, body()), quiet);
 
   // ---- which screen, which day: in the address, so Back works and a day can be linked to ----
@@ -334,7 +331,7 @@ export function PlanView() {
   // ---- how far the plan is ----
   const stand = standing(doc);
   const leftKg = Math.round(stand.reduce((s, r) => s + Math.max(0, r.left), 0));
-  const typed = productLines(doc).map((l) => kilosOf(l.recipe, l.items, make)).filter((kg) => kg > 0);
+  const typed = productLines(doc).map((l) => Number(make[l.recipe.bomRoot]) || 0).filter((kg) => kg > 0);
   const typedKg = typed.reduce((s, kg) => s + kg, 0);
   // What goes into them and is cooked here too (ginger garlic paste): known once the figures are saved.
   const pasteKg = dirty ? 0 : Math.max(0, Math.round(doc.totals.kg - typedKg));
@@ -346,7 +343,7 @@ export function PlanView() {
   const canCancel = (['draft', 'pending'].includes(status) && meta.canPlan) || (status === 'approved' && meta.canApprove);
 
   const steps = [
-    { title: 'What to make', done: typedKg > 0, hint: typedKg > 0 ? `${plural(typed.length, 'product')} · ${fmtQty(typedKg + pasteKg, 'kg')}` : 'Nothing filled in yet' },
+    { title: 'What to make', done: typedKg > 0, hint: typedKg > 0 ? `${plural(typed.length, 'product')} · ${fmtQty(typedKg, 'kg')}` : 'Nothing filled in yet' },
     {
       title: 'Which day', disabled: !typedKg, done: doc.totals.kg > 0 && !dirty && leftKg === 0,
       hint: !typedKg || !doc.totals.kg ? 'After step 1' : leftKg > 0 ? `${fmtQty(leftKg, 'kg')} to put on a day` : 'Every product is on a day',
@@ -423,7 +420,7 @@ export function PlanView() {
         </Alert>
       )}
 
-      {view === 'make' && <WhatToMake doc={doc} make={make} locked={working} onType={(item, value) => { setMake((m) => ({ ...m, [item]: value })); setDirty(true); }} />}
+      {view === 'make' && <WhatToMake doc={doc} make={make} locked={working} onType={(root, value) => { setMake((m) => ({ ...m, [root]: value })); setDirty(true); }} />}
       {view === 'month' && (canSet && (making || leftKg > 0) ? (
         <PlaceBoard doc={doc} meta={meta} busy={working || dirty} onPlace={onPlace} onTakeOff={onTakeOff} onSpread={() => (doc.days.length ? setDialog('spread') : onSpread())} onDay={openDay} onWeek={openWeek} />
       ) : (
@@ -442,7 +439,7 @@ export function PlanView() {
       {view === 'check' && <PlanCheck doc={doc} meta={meta} onPlace={canSet ? () => go({ view: 'month' }) : null} />}
 
       {making && view === 'make' && (
-        <ActionBar note={<span className="text-sm font-medium text-foreground">{typedKg > 0 ? `${plural(typed.length, 'product')}, ${fmtQty(typedKg, 'kg')} to cook${pasteKg > 0 ? `, plus ${fmtQty(pasteKg, 'kg')} for other recipes` : ''}` : 'Nothing filled in yet'}</span>}>
+        <ActionBar note={<span className="text-sm font-medium text-foreground">{typedKg > 0 ? `${plural(typed.length, 'product')}, ${fmtQty(typedKg, 'kg')} to make${pasteKg > 0 ? `, plus ${fmtQty(pasteKg, 'kg')} for other recipes` : ''}` : 'Nothing filled in yet'}</span>}>
           <Button variant="outline" disabled={!dirty || working} onClick={() => save()}>{busy === 'save' && <Loader2 className="h-4 w-4 animate-spin" />} Save</Button>
           <Button disabled={!typedKg || working} onClick={() => go({ view: 'month' })}>Next: which day <ArrowRight className="h-4 w-4" /></Button>
         </ActionBar>
