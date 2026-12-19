@@ -143,7 +143,7 @@ export default function PlantCop() {
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-28 w-full rounded-xl" />)}</div>
           <Skeleton className="h-72 w-full rounded-xl" />
         </div>
-      ) : t.batches === 0 ? (
+      ) : data.batches.length === 0 ? (
         <Card>
           <EmptyState icon={Flame} title="No batch was finished in this period" description="A batch counts here once its production form is posted. Pick other dates to see earlier batches." />
         </Card>
@@ -175,7 +175,7 @@ export default function PlantCop() {
           <Card>
             <CardHeader className="pb-3">
               <CardTitle>Product-wise summary</CardTitle>
-              <CardDescription>Every batch of one product added together.</CardDescription>
+              <CardDescription>Every batch of one product added together.{data.products.some((p) => p.loose) ? ' What is made for other recipes is costed again inside the products that use it, so it is left out of the totals.' : ''}</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               <Table>
@@ -197,7 +197,7 @@ export default function PlantCop() {
                   {data.products.map((p) => (
                     <TableRow key={p.product.root}>
                       <TableCell className="pl-6 font-mono text-sm font-semibold">{p.product.code || '—'}</TableCell>
-                      <TableCell className="font-medium">{p.product.name}</TableCell>
+                      <TableCell className="font-medium">{p.product.name}{p.loose && <span className="block text-xs font-normal text-muted-foreground">For other recipes — not in the totals</span>}</TableCell>
                       <TableCell className="font-mono text-xs">{p.product.recipes.join(', ')}</TableCell>
                       <TableCell className="text-right tabular-nums">{p.batches}</TableCell>
                       <TableCell className="text-right tabular-nums">{fmtQty(p.filledKg)}</TableCell>
@@ -255,7 +255,7 @@ export default function PlantCop() {
                           <TableCell>{b.product.name}</TableCell>
                           <TableCell className="text-right tabular-nums">
                             {fmtQty(b.filledKg, 'kg')}
-                            <span className="block text-xs text-muted-foreground">{fmtQty(b.pouches)} good pouches</span>
+                            <span className="block text-xs text-muted-foreground">{b.loose ? 'kept loose' : `${fmtQty(b.pouches)} good pouches`}</span>
                           </TableCell>
                           <TableCell className="text-right tabular-nums">{money(b.bomCost)}</TableCell>
                           <TableCell className="text-right tabular-nums">{money(b.actualCost)}</TableCell>
@@ -267,7 +267,7 @@ export default function PlantCop() {
                           <TableRow className="bg-muted/30 hover:bg-muted/30">
                             <TableCell colSpan={9} className="px-6 py-3">
                               <p className="mb-2 text-xs text-muted-foreground">
-                                Batch of {fmtQty(b.plannedKg, 'kg')} · the recipe expects {fmtQty(b.expectedKg, 'kg')} filled, {fmtQty(b.filledKg, 'kg')} was filled.
+                                {fmtQty(b.plannedKg, 'kg')} cooked · the recipe expects {fmtQty(b.expectedKg, 'kg')} filled, {fmtQty(b.filledKg, 'kg')} was filled.
                               </p>
                               <table className="w-full text-sm">
                                 <thead>
@@ -366,7 +366,7 @@ export default function PlantCop() {
           <p className="flex items-start gap-2 text-xs text-muted-foreground">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>
-              Cost = raw material + empty pouches + making cost. BOM per kg is on the kg the recipe expects to fill (batch size less its expected loss);
+              Cost = raw material + empty pouches + making cost. BOM per kg is on the kg the recipe expects to fill (kilos cooked less its expected loss);
               actual per kg is on the kg actually filled. The recipe allows one empty pouch per pouch filled. Only posted batches count. The other costing reports are under{' '}
               <Link to="/plant/costing" className="font-medium underline">Costing Reports</Link>.
             </span>

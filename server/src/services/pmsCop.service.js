@@ -2,7 +2,7 @@ const PmsItem = require('../models/PmsItem');
 const PmsBatch = require('../models/PmsBatch');
 const PmsBom = require('../models/PmsBom');
 const PmsMove = require('../models/PmsMove');
-const { round2, round3, dayToDate } = require('../config/pms');
+const { round2, round3, dayToDate, isLooseBatch } = require('../config/pms');
 
 /**
  * Cost of production (COP) for management: every posted batch of a period,
@@ -24,6 +24,10 @@ const { round2, round3, dayToDate } = require('../config/pms');
  * Settings, per cooked kg). Per kg: the recipe on the kg it expects to fill
  * (batch size less its expected loss), actual on the kg actually filled.
  * The choice changes this report only — not the stock value.
+ *
+ * Material cooked here for other recipes (ginger garlic paste) has its own
+ * row, at the value it is carried at; the total leaves it out, because its
+ * cost is already in the batches that used it.
  */
 
 const BASES = ['average', 'lowest', 'highest', 'last'];
@@ -116,7 +120,7 @@ async function cop({ from, to, basis = 'average' }) {
     let pouches = 0;
     for (const o of b.outputs || []) {
       const filled = (o.goodQty || 0) + (o.rejectedQty || 0) + (o.sampleQty || 0);
-      pouches += o.goodQty || 0;
+      if (!o.loose) pouches += o.goodQty || 0;
       if (!o.pouchItem) continue;
       const l = line(o.pouchItem);
       l.bomQty += filled;
@@ -148,6 +152,7 @@ async function cop({ from, to, basis = 'average' }) {
         code: recipe?.batchPrefix || '',
         recipe: recipe ? `${recipe.batchPrefix}-v${recipe.version}` : `v${b.bomVersion || 1}`,
       },
+      loose: isLooseBatch(b),
       plannedKg: b.plannedKg || 0,
       expectedKg,
       filledKg,
@@ -197,7 +202,7 @@ async function cop({ from, to, basis = 'average' }) {
     };
   };
   const productRows = [...products.values()]
-    .map((p) => ({ product: p.product, ...total(p.rows) }))
+    .map((p) => ({ product: p.product, loose: p.rows.every((r) => r.loose), ...total(p.rows) }))
     .sort((a, b) => a.product.name.localeCompare(b.product.name));
 
   // Items priced from outside the period, so management knows.
@@ -211,7 +216,7 @@ async function cop({ from, to, basis = 'average' }) {
     basis,
     batches: rows,
     products: productRows,
-    total: total(rows),
+    total: total(rows.filter((r) => !r.loose)),
     rates: items
       .map((i) => ({ item: { _id: i._id, code: i.code, name: i.name, unit: i.unit, type: i.type }, ...rates.get(String(i._id)) }))
       .sort((a, b) => a.item.name.localeCompare(b.item.name)),

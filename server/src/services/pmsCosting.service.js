@@ -10,7 +10,7 @@ const stock = require('./pmsStock.service');
 const { matcher, monthLabel, addMonths } = require('./pmsPlan.service');
 const { SALES_VOUCHER_TYPE } = require('./tallyStock.service');
 const { VALUED } = stock;
-const { round2, round3, dayToDate, locationLabel } = require('../config/pms');
+const { round2, round3, dayToDate, locationLabel, isLooseBatch } = require('../config/pms');
 
 /**
  * Costing. Nothing is typed for it: every figure is read from papers that are
@@ -67,7 +67,9 @@ function orderRates(order, match) {
 }
 
 /** Totals of a set of posted batches. */
-function productionOf(batches) {
+function productionOf(list) {
+  // Material cooked here for other recipes is inside the batches that used it.
+  const batches = list.filter((b) => !isLooseBatch(b));
   const plannedKg = round3(sum(batches, (b) => b.plannedKg));
   const goodKg = round3(sum(batches, (b) => b.totals?.goodKg));
   const totalCost = round2(sum(batches, (b) => b.totals?.totalCost));
@@ -254,7 +256,7 @@ async function report({ from, to }) {
   };
 
   // ---- Cost of production by product: pouches from the batches, boxes from packing ----
-  const pouchRows = period.made.flatMap((b) => (b.outputs || []).filter((o) => o.goodQty > 0).map((o) => ({ item: String(o.item), qty: o.goodQty, unitCost: o.unitCost || 0 })));
+  const pouchRows = period.made.flatMap((b) => (b.outputs || []).filter((o) => o.goodQty > 0 && !o.loose).map((o) => ({ item: String(o.item), qty: o.goodQty, unitCost: o.unitCost || 0 })));
   const boxRows = packings.filter((p) => within(iso(p.date))).flatMap((p) => p.lines.map((l) => ({ item: String(l.fg), qty: l.boxes, unitCost: l.unitCost || 0 })));
   const madeProducts = groupBy([...pouchRows, ...boxRows], (r) => r.item, (id, list) => {
     const qty = round3(sum(list, (r) => r.qty));

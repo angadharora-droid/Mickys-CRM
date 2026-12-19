@@ -96,7 +96,8 @@ const pmsVendorRateSchema = z.object({
 });
 
 // ---------- Recipes ----------
-// SFG recipe: one cooked batch from raw material, filled into pouch sizes.
+// SFG recipe: what so many kilos take, and the pouch sizes it is filled into
+// (or the raw material it is kept as, loose, for other recipes).
 const pmsSfgBomSchema = z.object({
   kind: z.literal('sfg'),
   name: z.string().trim().min(2, 'Give the recipe a name').max(120),
@@ -105,13 +106,13 @@ const pmsSfgBomSchema = z.object({
     .trim()
     .toUpperCase()
     .regex(/^[A-Z]{2,5}$/, 'Batch prefix is 2 to 5 letters, e.g. MG'),
-  batchSizeKg: num(z.number().positive('Enter the batch size in kg')),
+  batchSizeKg: num(z.number().positive('Enter how many kilos these quantities are for')),
   expectedWastagePct: optNum(z.number().min(0).max(100)),
   ingredients: z
     .array(z.object({ item: objectId, qty: num(z.number().positive('Enter a quantity')) }))
     .min(1, 'Add at least one ingredient')
     .max(100),
-  outputs: z.array(z.object({ item: objectId })).min(1, 'Choose at least one pouch size').max(20),
+  outputs: z.array(z.object({ item: objectId })).min(1, 'Choose what it is filled into').max(20),
   notes: text(600),
 });
 // FG recipe = a box recipe: what one box takes (carton, tape, leaflet…).
@@ -259,7 +260,7 @@ const pmsReturnSchema = z.object({ note: text(300), lines: slipLines });
 const pmsBatchStartSchema = z.object({
   bom: objectId,
   date: day,
-  plannedKg: optNum(z.number().positive('Enter the batch size in kg')),
+  plannedKg: optNum(z.number().positive('Enter the kilos to make')),
   shift: text(40),
   line: text(40),
   // The retort its pouches go into, and the retort cycle number.
@@ -276,7 +277,7 @@ const pmsBatchSchema = z.object({
   date: day,
   shift: text(40),
   line: text(40),
-  plannedKg: num(z.number().positive('Enter the batch size in kg')),
+  plannedKg: num(z.number().positive('Enter the kilos made')),
   note: text(600),
   uses: z.array(z.object({ item: objectId, qty: num(z.number().min(0)) })).max(150),
   outputs: z
@@ -368,8 +369,9 @@ const pmsCountRecountSchema = z.object({ note: text(300), lines: z.array(objectI
 
 // ---------- Monthly plan ----------
 const planMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
-// Blank batches means "work it out from the demand".
-const planBatches = z.preprocess((v) => (v === '' || v === null || v === undefined ? null : Number(v)), z.number().int().min(0).max(9999).nullable());
+// Blank kilos means "work it out from the demand".
+const planKg = z.preprocess((v) => (v === '' || v === null || v === undefined ? null : Number(v)), z.number().min(0).max(10000000).nullable());
+const dayKg = num(z.number().min(0).max(1000000));
 const pmsPlanStartSchema = z.object({ month: planMonth, note: text(300) });
 const pmsPlanSaveSchema = z.object({
   note: z.string().trim().max(300).optional(),
@@ -377,12 +379,10 @@ const pmsPlanSaveSchema = z.object({
     .array(z.object({ item: objectId, demand: optNum(z.number().min(0).max(100000000)), safety: optNum(z.number().min(0).max(100000000)) }))
     .max(3000)
     .optional(),
-  recipes: z.array(z.object({ bom: objectId, batches: planBatches })).max(500).optional(),
+  recipes: z.array(z.object({ bom: objectId, kg: planKg })).max(500).optional(),
 });
-const pmsPlanDaysSchema = z.object({
-  auto: z.boolean().optional(),
-  days: z.array(z.object({ date: day, bom: objectId, batches: num(z.number().int().min(0).max(999)) })).max(8000).optional(),
-});
+// One day of the plan: everything cooked on it.
+const pmsPlanDaySchema = z.object({ rows: z.array(z.object({ bom: objectId, kg: dayKg })).max(200) });
 
 // ---------- Settings ----------
 // A short list of names, no blanks and no repeats.
@@ -405,6 +405,7 @@ const pmsSettingsSchema = z.object({
     })
     .optional(),
   makingCostPerKg: optNum(),
+  maxCookKg: optNum(z.number().min(0).max(100000)),
   expiryWarnDays: optNum(z.number().int().min(0).max(730)),
   // The shifts and lines offered on the production form.
   shifts: nameList.optional(),
@@ -483,6 +484,6 @@ module.exports = {
   pmsMaterialIndentSchema, pmsReturnSchema,
   pmsBatchStartSchema, pmsBatchSchema, pmsPackingSchema, pmsOutSchema,
   pmsCountStartSchema, pmsCountSaveSchema, pmsCountRecountSchema,
-  pmsPlanStartSchema, pmsPlanSaveSchema, pmsPlanDaysSchema,
+  pmsPlanStartSchema, pmsPlanSaveSchema, pmsPlanDaySchema,
   pmsDayCloseSchema, pmsDayReopenSchema,
 };

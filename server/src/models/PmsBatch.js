@@ -47,6 +47,9 @@ const useSchema = new mongoose.Schema({
 
 const outputSchema = new mongoose.Schema({
   item: { type: mongoose.Schema.Types.ObjectId, ref: 'PmsItem', required: true }, // the SFG pouch size
+  // Kept loose in kilos for other recipes (ginger garlic paste): a raw
+  // material item, counted in kg and put in the RM store, not in pouches.
+  loose: { type: Boolean, default: false },
   packGrams: { type: Number, default: 0 },
   goodQty: { type: Number, default: 0, min: 0 },
   rejectedQty: { type: Number, default: 0, min: 0 },

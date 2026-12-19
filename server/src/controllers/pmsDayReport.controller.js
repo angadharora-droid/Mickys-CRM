@@ -64,7 +64,8 @@ async function dayBatches(day) {
     .lean();
 }
 
-const gramsOf = (o) => o.packGrams || o.item?.packGrams || 0;
+// Loose material (ginger garlic paste for other recipes) is in no pouch: it has kilos, not a pouch size.
+const gramsOf = (o) => (o.loose ? 0 : o.packGrams || o.item?.packGrams || 0);
 
 /** A batch's sheet lines: one per pouch size, with its batch report's figures. */
 function linesOf(batch) {
@@ -80,7 +81,7 @@ function linesOf(batch) {
   }
   // The kettle output is one weight for the batch; with more than one pouch
   // size it is shared out by the kg each size filled (my call).
-  const filledKg = (o) => (((o.goodQty || 0) + (o.rejectedQty || 0) + (o.sampleQty || 0)) * gramsOf(o)) / 1000;
+  const filledKg = (o) => (((o.goodQty || 0) + (o.rejectedQty || 0) + (o.sampleQty || 0)) * (o.packGrams || o.item?.packGrams || 0)) / 1000;
   const allKg = outs.reduce((s, o) => s + filledKg(o), 0);
   return outs.map((o) => {
     const grams = gramsOf(o);
@@ -93,7 +94,7 @@ function linesOf(batch) {
       // Weighed on the floor and written on the batch report.
       kettleKg: kettle === null ? null : outs.length === 1 ? kettle : allKg > 0 ? round3((kettle * filledKg(o)) / allKg) : null,
       batches: '1',
-      pouchQty: (o.goodQty || 0) + (o.sampleQty || 0) || null,
+      pouchQty: o.loose ? null : (o.goodQty || 0) + (o.sampleQty || 0) || null,
       pouchWastage: o.rejectedQty || null,
       plannedKg: outs.length === 1 ? batch.plannedKg : null,
     };

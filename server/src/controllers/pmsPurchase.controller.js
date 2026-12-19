@@ -469,8 +469,9 @@ const setLineVendor = asyncHandler(async (req, res) => {
 });
 
 // GET /api/pms/indents/plan-need?from=&to= — the store's indent from the plan:
-// what the approved plan's batches on those days take, plus the minimum stock
-// to keep, less what is in the store, on the floor or already coming.
+// what the approved plan's kilos on those days take, plus the minimum stock
+// to keep, less what is in the store, on the floor or already coming. What a
+// recipe cooks here (ginger garlic paste) is not bought, so it is left out.
 const planNeed = asyncHandler(async (req, res) => {
   const today = planner.today();
   const from = isDayKey(req.query.from) ? req.query.from : today;
@@ -481,8 +482,9 @@ const planNeed = asyncHandler(async (req, res) => {
   if ((new Date(`${to}T00:00:00Z`) - new Date(`${from}T00:00:00Z`)) / 86400000 > 366) {
     throw ApiError.badRequest('Pick a period of a year or less');
   }
-  const { need, plans } = await planner.needForRange(from, to);
+  const { need, madeHere, plans } = await planner.needForRange(from, to);
   const items = await PmsItem.find({
+    _id: { $nin: [...madeHere] },
     type: { $in: BUYABLE },
     isActive: true,
     $or: [{ _id: { $in: [...need.keys()] } }, { minLevel: { $gt: 0 } }],

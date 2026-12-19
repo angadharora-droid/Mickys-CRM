@@ -69,7 +69,7 @@ function SetupChecklist({ setup, user }) {
     },
     {
       key: 'recipes', title: 'Enter the recipes',
-      text: 'Set the batch size, ingredients and pouch sizes for each product.',
+      text: 'Set the ingredients and pouch sizes for each product.',
       done: setup.recipes > 0, doneText: `${setup.recipes} recipe${setup.recipes === 1 ? '' : 's'} in use`,
       to: '/plant/recipes', cta: 'Open Recipes', can: hasDesk(user, 'production', 'planning', 'management'),
     },

@@ -507,7 +507,7 @@ export function IndentFromPlan() {
       <BackLink to="/plant/indents">Purchase Indents</BackLink>
       <PageHeader showTitle
         title="Purchase indent from the plan"
-        description="Pick the days of the monthly plan. You see the raw and packing material those batches need, less what you already have or is coming."
+        description="Pick the days of the monthly plan. You see the raw and packing material the kilos on those days need, less what you already have or is coming. What is made here, such as a paste, is not bought."
       />
 
       <Card className="mb-4">

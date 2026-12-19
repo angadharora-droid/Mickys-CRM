@@ -5,7 +5,6 @@ const PmsIndent = require('../models/PmsIndent');
 const PmsPo = require('../models/PmsPo');
 const PmsOut = require('../models/PmsOut');
 const PmsBatch = require('../models/PmsBatch');
-const PmsPacking = require('../models/PmsPacking');
 const SalesOrder = require('../models/SalesOrder');
 const ProductionPlan = require('../models/ProductionPlan');
 const Setting = require('../models/Setting');
@@ -18,10 +17,16 @@ const { round2, round3, nameKey, dayToDate } = require('../config/pms');
  *
  *   demand     average of the last three full months + open orders, per item
  *   to make    demand + to keep − in the store (boxes pull pouches with them)
- *   batches    pouches × pouch weight ÷ what one batch gives after wastage
- *   material   batches × the recipe, + an empty pouch per pouch filled, + a
- *              box per box packed
+ *   kilos      pouches × pouch weight, plus the loss the recipe expects —
+ *              planned and cooked in kilos, never in batches: 600 kg of a
+ *              product is one cook (user, 2026-12-19)
+ *   material   kilos × the recipe, + an empty pouch per pouch filled
  *   to buy     material − in the plant − on its way
+ *
+ * A recipe's ingredient can be made here too: pouches of another SFG, or a
+ * raw material another recipe cooks and keeps loose (ginger garlic paste).
+ * The plan then cooks that as well, the working day before it is first used
+ * in a week, instead of buying it.
  *
  * Nothing here moves stock. The plan only reads the books and raises an
  * indent when it is approved.
@@ -188,17 +193,85 @@ async function availability(itemIds) {
 }
 
 const whole = (n) => Math.max(0, Math.ceil((Number(n) || 0) - 1e-9));
+const sumKg = (list, pick) => round3(list.reduce((s, x) => s + (Number(pick(x)) || 0), 0));
+/** What is left of each cooked kilo after the loss the recipe expects. */
+const keepOf = (pct) => 1 - Math.min(Math.max(Number(pct) || 0, 0), 99) / 100;
+/** Weighed things run to grams; pouches, cartons and the like are whole. */
+const WEIGHED = ['kg', 'g', 'ltr', 'ml'];
+
+/**
+ * A plan made in batches (before 2026-12-19), read in kilos: a batch was the
+ * recipe's own size. Changes the plan it is given — a document or a plain
+ * object — and leaves one already in kilos alone.
+ */
+function inKilos(plan) {
+  if (!plan) return plan;
+  let old = false;
+  const size = new Map();
+  for (const r of plan.recipes || []) {
+    size.set(String(r.bomRoot), r.batchSizeKg || 0);
+    if (r.kg !== null && r.kg !== undefined) continue;
+    old = true;
+    r.kg = round3((r.batches || 0) * (r.batchSizeKg || 0));
+    r.suggestedKg = round3((r.suggestedBatches || 0) * (r.batchSizeKg || 0));
+    r.kgSet = Boolean(r.batchesSet);
+  }
+  for (const d of plan.days || []) {
+    if (d.kg === null || d.kg === undefined) d.kg = round3((d.batches || 0) * (size.get(String(d.bomRoot)) || 0));
+  }
+  if (old && plan.totals) {
+    plan.totals.kg = sumKg(plan.recipes, (r) => r.kg);
+    plan.totals.recipes = plan.recipes.filter((r) => r.kg > 0).length;
+  }
+  return plan;
+}
+
+/**
+ * The recipes in use and how they feed each other.
+ *   makerOf   item id → the recipe that makes it (the first that lists it)
+ *   order     the recipes with every user of a thing before its maker, so a
+ *             plan worked down the list knows what is asked of each in full
+ */
+async function kitchen() {
+  const boms = await PmsBom.find({ status: 'active', kind: { $ne: 'fg' } }).sort({ name: 1 }).lean();
+  const ids = new Set(boms.flatMap((b) => [...(b.ingredients || []), ...(b.outputs || [])].map((l) => String(l.item))));
+  const items = await PmsItem.find({ _id: { $in: [...ids] } }).select('name unit type packGrams pouchItem').lean();
+  const itemOf = new Map(items.map((i) => [String(i._id), i]));
+  const makerOf = new Map();
+  for (const b of boms) for (const o of b.outputs || []) if (!makerOf.has(String(o.item))) makerOf.set(String(o.item), b);
+
+  const order = [];
+  const state = new Map(); // root → 'open' while its makers are being walked, then 'done'
+  const loops = new Set();
+  const walk = (bom) => {
+    const root = String(bom.rootId);
+    if (state.get(root) === 'done') return;
+    state.set(root, 'open');
+    for (const ing of bom.ingredients || []) {
+      const maker = makerOf.get(String(ing.item));
+      if (!maker) continue;
+      // Recipes cannot be saved in a ring; one made by hand is not followed round.
+      if (state.get(String(maker.rootId)) === 'open') loops.add(maker.name);
+      else walk(maker);
+    }
+    state.set(root, 'done');
+    order.unshift(bom);
+  };
+  [...boms].reverse().forEach(walk);
+  return { boms, itemOf, makerOf, order, loops: [...loops] };
+}
 
 /**
  * Works the whole plan out again from the books as they stand, keeping what
  * the planner typed. `edits`:
  *   products  [{ item, demand, safety }]  — a figure equal to the suggestion
  *             means "follow the suggestion"
- *   recipes   [{ bom (root id), batches }] — null means "work it out"
+ *   recipes   [{ bom (root id), kg }] — null means "work it out"
  * Changes the plan document in place; the caller saves it.
  */
 async function workOut(plan, edits = {}) {
-  const [items, boms] = await Promise.all([
+  inKilos(plan);
+  const [items, cook, setting] = await Promise.all([
     // Pouches only: a box can hold any pouches, mixed (user, 2026-12-10), so
     // boxes are not planned product by product. Pouch stock counts both the
     // SFG store (loose) and the FG store (packed).
@@ -206,9 +279,10 @@ async function workOut(plan, edits = {}) {
       .select('name code unit type minLevel tallyName packGrams pouchItem')
       .sort({ name: 1 })
       .lean(),
-    // SFG recipes: what the plan cooks.
-    PmsBom.find({ status: 'active', kind: { $ne: 'fg' } }).sort({ name: 1 }).lean(),
+    kitchen(),
+    Setting.getGlobal(),
   ]);
+  const { makerOf, itemOf } = cook;
   const months = historyMonthsFor(plan.month);
   const match = matcher(items);
   const [{ sold, unmatched: unsold }, { open, unmatched: unopen }, held] = await Promise.all([
@@ -218,10 +292,6 @@ async function workOut(plan, edits = {}) {
   ]);
   const inStore = new Map();
   for (const b of held) inStore.set(b.item, round3((inStore.get(b.item) || 0) + b.qty));
-
-  // The recipe that fills each pouch size (the first in use that lists it).
-  const recipeOf = new Map();
-  for (const bom of boms) for (const out of bom.outputs || []) if (!recipeOf.has(String(out.item))) recipeOf.set(String(out.item), bom);
 
   const prev = new Map((plan.products || []).map((p) => [String(p.item), p]));
   const typed = new Map((edits.products || []).map((e) => [String(e.item), e]));
@@ -258,71 +328,103 @@ async function workOut(plan, edits = {}) {
       madeFrom: item.type === 'fg' ? item.madeFrom || null : null,
       unitsPerPack: item.type === 'fg' ? item.unitsPerPack || 0 : 0,
       packGrams: item.type === 'sfg' ? item.packGrams || 0 : 0,
-      bomRoot: item.type === 'sfg' ? recipeOf.get(id)?.rootId || null : null,
+      bomRoot: makerOf.get(id)?.rootId || null,
       history, avgQty, openQty, suggested, demand, demandSet, safety, safetySet,
       stock: inStore.get(id) || 0,
-      forPacking: 0, toMake: 0, planned: 0,
+      forPacking: 0, forCooking: 0, toMake: 0, planned: 0,
       _item: item,
     };
   });
 
-  // ---- Step 2: pouches to fill ----
-  for (const l of lines.filter((x) => x.type === 'sfg')) {
-    l.toMake = whole(l.demand + l.safety + l.forPacking - l.stock);
-    if (!l.toMake) continue;
-    if (!l.bomRoot) warnings.push(`No approved recipe fills ${l._item.name} — its ${l.toMake} ${l._item.unit} are not on the plan`);
-    else if (!(l.packGrams > 0)) warnings.push(`${l._item.name} has no pouch weight on its item card — its batches cannot be worked out`);
-  }
-
-  // ---- Step 3: batches of each recipe ----
+  // ---- Step 2: what must be made, and the kilos that takes ----
+  // Down the kitchen's order: by the time a recipe is reached, everything that
+  // uses what it makes has already said how much.
   const prevRecipe = new Map((plan.recipes || []).map((r) => [String(r.bomRoot), r]));
   const typedRecipe = new Map((edits.recipes || []).map((r) => [String(r.bom), r]));
   const need = new Map(); // raw / packing item → quantity
-  const want = (id, qty) => {
-    if (id && qty > 0) need.set(String(id), round3((need.get(String(id)) || 0) + qty));
+  const pouchesFor = new Map(); // pouch item → pouches other recipes take
+  const add = (map, id, qty) => {
+    if (id && qty > 0) map.set(String(id), round3((map.get(String(id)) || 0) + qty));
   };
-  const recipes = [];
-  for (const bom of boms) {
+  const toFill = (l) => {
+    l.forCooking = whole(pouchesFor.get(String(l.item)));
+    l.toMake = whole(l.demand + l.safety + l.forPacking + l.forCooking - l.stock);
+  };
+  const looseIds = [...makerOf.keys()].filter((id) => itemOf.get(id) && itemOf.get(id).type !== 'sfg');
+  const looseAt = await availability(looseIds);
+  const about = (id) => {
+    const at = looseAt.get(id);
+    return at ? at.inStore + at.onFloor + at.inQc + at.onOrder + at.onIndent : 0;
+  };
+
+  const worked = new Map();
+  for (const bom of cook.order) {
     const root = String(bom.rootId);
-    const outs = lines.filter((l) => l.type === 'sfg' && String(l.bomRoot || '') === root && l.packGrams > 0);
-    const kgNeeded = round3(outs.reduce((s, l) => s + (l.toMake * l.packGrams) / 1000, 0));
-    const lossPct = Math.min(Math.max(bom.expectedWastagePct || 0, 0), 99);
-    const goodKgPerBatch = round3(bom.batchSizeKg * (1 - lossPct / 100));
-    const suggestedBatches = goodKgPerBatch > 0 ? whole(kgNeeded / goodKgPerBatch) : 0;
+    const outs = lines.filter((l) => String(l.bomRoot || '') === root);
+    outs.forEach(toFill);
+    const fills = outs.filter((l) => l.packGrams > 0);
+    // Kept loose, in kilos, for the recipes that use it.
+    const looseKg = sumKg(
+      (bom.outputs || []).map((o) => String(o.item)).filter((id) => looseIds.includes(id) && makerOf.get(id) === bom),
+      (id) => Math.max(0, (need.get(id) || 0) - about(id))
+    );
+    const kgNeeded = round3(sumKg(fills, (l) => (l.toMake * l.packGrams) / 1000) + looseKg);
+    const forCookingKg = round3(looseKg + sumKg(fills, (l) => (Math.min(l.forCooking, l.toMake) * l.packGrams) / 1000));
+    const keep = keepOf(bom.expectedWastagePct);
+    const suggestedKg = whole(kgNeeded / keep);
 
     const before = prevRecipe.get(root);
     const edit = typedRecipe.get(root);
-    let batchesSet = Boolean(before?.batchesSet);
-    let batches = batchesSet ? before.batches : suggestedBatches;
+    let kgSet = Boolean(before?.kgSet);
+    let kg = kgSet ? before.kg : suggestedKg;
     if (edit) {
-      const sent = edit.batches === null || edit.batches === undefined ? null : Math.round(edit.batches);
-      batchesSet = sent !== null && sent !== (before ? before.suggestedBatches : suggestedBatches);
-      batches = batchesSet ? sent : suggestedBatches;
+      const sent = edit.kg === null || edit.kg === undefined ? null : round3(edit.kg);
+      kgSet = sent !== null && sent !== (before ? before.suggestedKg : suggestedKg);
+      kg = kgSet ? sent : suggestedKg;
     }
-    const plannedKg = round3(batches * goodKgPerBatch);
+    const plannedKg = round3(kg * keep);
 
-    // Whole batches are cooked, so the pouches come out at or above the need.
-    if (batches > 0) {
+    // Whole kilos are cooked, so the pouches come out at or above the need.
+    if (kg > 0) {
       if (kgNeeded > 0) {
-        for (const l of outs) l.planned = Math.floor((l.toMake * plannedKg) / kgNeeded + 1e-6);
-      } else if (outs.length) {
-        // Batches the planner added with no demand behind them: shared evenly.
-        for (const l of outs) l.planned = Math.floor(((plannedKg / outs.length) * 1000) / l.packGrams + 1e-6);
+        for (const l of fills) l.planned = Math.floor((l.toMake * plannedKg) / kgNeeded + 1e-6);
+      } else if (fills.length) {
+        // Kilos the planner added with no demand behind them: shared between the
+        // pouch sizes the way they sell, or evenly where none has sold yet.
+        const soldKg = sumKg(fills, (l) => (l.avgQty * l.packGrams) / 1000);
+        for (const l of fills) {
+          const share = soldKg > 0 ? (l.avgQty * l.packGrams) / 1000 / soldKg : 1 / fills.length;
+          l.planned = Math.floor((plannedKg * share * 1000) / l.packGrams + 1e-6);
+        }
       }
-      for (const ing of bom.ingredients || []) want(ing.item, batches * ing.qty);
+      for (const ing of bom.ingredients || []) {
+        const qty = bom.batchSizeKg > 0 ? (kg * ing.qty) / bom.batchSizeKg : 0;
+        add(itemOf.get(String(ing.item))?.type === 'sfg' ? pouchesFor : need, ing.item, qty);
+      }
       // Every pouch filled uses an empty one, the rejected ones too.
-      for (const l of outs) if (l.planned > 0) want(l._item.pouchItem, Math.ceil(l.planned / (1 - lossPct / 100)));
+      for (const l of fills) if (l.planned > 0) add(need, l._item.pouchItem, Math.ceil(l.planned / keep));
     }
-    recipes.push({
+    worked.set(root, {
       bom: bom._id, bomRoot: bom.rootId, name: bom.name, version: bom.version,
       batchSizeKg: bom.batchSizeKg, expectedWastagePct: bom.expectedWastagePct || 0,
-      goodKgPerBatch, kgNeeded, suggestedBatches, batches, batchesSet, plannedKg,
+      kgNeeded, forCookingKg, suggestedKg, kg, kgSet, plannedKg,
+      loose: !(bom.outputs || []).some((o) => itemOf.get(String(o.item))?.type === 'sfg'),
     });
   }
+  // In the order the recipes are listed everywhere else: by name.
+  const recipes = cook.boms.map((b) => worked.get(String(b.rootId))).filter(Boolean);
+
+  for (const l of lines) {
+    if (!l.bomRoot) toFill(l);
+    if (!l.toMake) continue;
+    if (!l.bomRoot) warnings.push(`No approved recipe fills ${l._item.name} — its ${l.toMake} ${l._item.unit} are not on the plan`);
+    else if (!(l.packGrams > 0)) warnings.push(`${l._item.name} has no pouch weight on its item card — its kilos cannot be worked out`);
+  }
+  if (cook.loops.length) warnings.push(`These recipes use each other in a ring, so their kilos may be short: ${cook.loops.join(', ')}`);
   // Box material (cartons, tape) is not worked out here: which box a pouch
   // goes into is decided at packing. It is bought to its minimum level.
 
-  // ---- Step 4: material, less what is here and on its way ----
+  // ---- Step 3: material, less what is here and on its way ----
   const materialItems = need.size
     ? await PmsItem.find({ _id: { $in: [...need.keys()] } }).select('name unit type avgCost lastCost isActive').lean()
     : [];
@@ -333,9 +435,12 @@ async function workOut(plan, edits = {}) {
       const id = String(item._id);
       const at = where.get(id);
       const qty = need.get(id);
-      const toBuy = round3(Math.max(0, qty - at.inStore - at.onFloor - at.inQc - at.onOrder - at.onIndent));
+      const short = round3(Math.max(0, qty - at.inStore - at.onFloor - at.inQc - at.onOrder - at.onIndent));
+      // Cooked here: the plan makes it, purchase is not asked for it.
+      const madeHere = makerOf.has(id);
+      const toBuy = madeHere ? 0 : short;
       const rate = item.avgCost || item.lastCost || 0;
-      return { item: item._id, need: qty, ...at, toBuy, rate, value: round2(toBuy * rate) };
+      return { item: item._id, need: qty, ...at, madeHere, toMake: madeHere ? short : 0, toBuy, rate, value: round2(toBuy * rate) };
     });
 
   const strangers = new Set([...unsold, ...unopen]);
@@ -353,73 +458,185 @@ async function workOut(plan, edits = {}) {
   plan.materials = materials;
   plan.warnings = warnings.slice(0, 40);
   plan.totals = {
-    batches: recipes.reduce((s, r) => s + r.batches, 0),
-    kg: round3(recipes.reduce((s, r) => s + r.plannedKg, 0)),
+    kg: sumKg(recipes, (r) => r.kg),
+    recipes: recipes.filter((r) => r.kg > 0).length,
     toBuyLines: materials.filter((m) => m.toBuy > 0).length,
     toBuyValue: round2(materials.reduce((s, m) => s + m.value, 0)),
   };
   plan.computedAt = new Date();
-  placeDays(plan);
+  placeDays(plan, cook, setting.pms.maxCookKg);
   return plan;
 }
 
+/** A cook that is one of several is put at a round figure: 450 kg, not 427. */
+const ROUND_KG = 50;
+/** Less than this of a paste is not worth a cook of its own: it joins the one beside it. */
+const SMALL_KG = 10;
+
+/** The Monday of a day's week, to group days by the week they are in. */
+const weekOf = (day) => {
+  const d = new Date(`${day}T00:00:00.000Z`);
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+};
+
 /**
- * Day targets. Until the planner places them by hand the batches of each
- * recipe are spread evenly over the working days left in the month (Sundays
- * off); once placed by hand they are kept, bar recipes that left the plan.
+ * Day targets, in kilos. Until the planner sets a day by hand the month is
+ * spread over the working days left in it (Sundays off):
+ *
+ *  - a product is cooked as few times as it can be — its kilos over the most
+ *    cooked of one product in a day (Plant Settings) — spaced through the
+ *    month, each cook on the emptiest day of its stretch;
+ *  - what other recipes use is cooked once for each week's use, on the working
+ *    day before the first of it (or that day, at the very start); a few kilos
+ *    are cooked with the week before.
+ *
+ * Once a day is set by hand the days are kept as they are, bar recipes that
+ * have left the plan. On an approved plan the days gone by are what the floor
+ * worked to: they stay, and only the kilos they did not take are spread.
  */
-function placeDays(plan) {
-  const live = new Map(plan.recipes.filter((r) => r.batches > 0).map((r) => [String(r.bomRoot), r]));
+function placeDays(plan, cook, maxCookKg = 0) {
+  const onPlan = new Map(plan.recipes.map((r) => [String(r.bomRoot), r]));
   if (plan.daysSet) {
-    plan.days = plan.days.filter((d) => live.has(String(d.bomRoot)) && d.batches > 0);
+    plan.days = plan.days.filter((d) => onPlan.has(String(d.bomRoot)) && d.kg > 0);
     return;
   }
   const from = plan.month === currentMonth() ? today() : `${plan.month}-01`;
+  const gone = plan.status === 'approved' ? plan.days.filter((d) => d.date < from && onPlan.has(String(d.bomRoot))) : [];
+  const toPlace = (r) => round3(Math.max(0, r.kg - sumKg(gone.filter((d) => String(d.bomRoot) === String(r.bomRoot)), (d) => d.kg)));
   const working = daysOf(plan.month).filter((d) => d >= from && !isSunday(d));
-  const days = [];
   const n = working.length;
-  [...live.values()].forEach((r, idx) => {
-    if (!n) return;
-    // Start each recipe a little later than the one before so they do not all
-    // land on the same days.
-    const phase = (idx * 2) % n;
-    for (let i = 0; i < n; i += 1) {
-      const count = Math.floor(((i + 1 + phase) * r.batches) / n) - Math.floor(((i + phase) * r.batches) / n);
-      if (count > 0) days.push({ date: working[i], bomRoot: r.bomRoot, batches: count });
+  const load = working.map(() => 0); // kilos already on each day
+  const placed = new Map(); // root → kilos on each day
+  const put = (root, i, kg) => {
+    if (!(kg > 0)) return;
+    if (!placed.has(root)) placed.set(root, working.map(() => 0));
+    placed.get(root)[i] = round3(placed.get(root)[i] + kg);
+    load[i] += kg;
+  };
+  /** Near-equal cooks in round kilos (the last takes what is left), each on the emptiest day of its stretch. */
+  const spread = (root, kg) => {
+    const cooks = Math.min(n, maxCookKg > 0 ? Math.ceil(kg / maxCookKg - 1e-9) : 1);
+    const even = kg / cooks;
+    const round = Math.ceil(even / ROUND_KG - 1e-9) * ROUND_KG;
+    const size = maxCookKg > 0 && round > maxCookKg ? Math.max(even, maxCookKg) : round;
+    let done = 0;
+    for (let i = 0; i < cooks; i += 1) {
+      const upTo = i === cooks - 1 ? kg : Math.min(kg, round3(size * (i + 1)));
+      const start = Math.floor((i * n) / cooks);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * n) / cooks));
+      let at = start;
+      for (let k = start + 1; k < end; k += 1) if (load[k] < load[at] - 1e-9) at = k;
+      put(root, at, round3(upTo - done));
+      done = upTo;
     }
-  });
+  };
+  /** Kilos of `bom` the recipes already placed take from it, day by day. */
+  const usedByDay = (bom) => {
+    const use = working.map(() => 0);
+    for (const [root, kgs] of placed) {
+      const user = cook.order.find((b) => String(b.rootId) === root);
+      if (!user || !(user.batchSizeKg > 0)) continue;
+      for (const ing of user.ingredients || []) {
+        if (cook.makerOf.get(String(ing.item)) !== bom) continue;
+        const item = cook.itemOf.get(String(ing.item));
+        const kgEach = item?.type === 'sfg' ? (item.packGrams || 0) / 1000 : 1;
+        kgs.forEach((kg, i) => {
+          use[i] += (kg * ing.qty * kgEach) / user.batchSizeKg / keepOf(bom.expectedWastagePct);
+        });
+      }
+    }
+    return use;
+  };
+
+  if (n) {
+    const sold = plan.recipes.filter((r) => toPlace(r) > 0 && !(r.forCookingKg > 0));
+    for (const r of sold.sort((a, b) => b.kg - a.kg)) spread(String(r.bomRoot), toPlace(r));
+    for (const bom of cook.order) {
+      const r = onPlan.get(String(bom.rootId));
+      if (!r || !(toPlace(r) > 0) || !(r.forCookingKg > 0)) continue;
+      const use = usedByDay(bom);
+      const forCooking = Math.min(toPlace(r), whole(r.forCookingKg / keepOf(r.expectedWastagePct)));
+      // What is already in the plant covers the first days' use.
+      let covered = Math.max(0, use.reduce((s, x) => s + x, 0) - forCooking);
+      const weeks = new Map(); // Monday → { first day index, kg }
+      use.forEach((kg, i) => {
+        const left = Math.max(0, kg - covered);
+        covered = Math.max(0, covered - kg);
+        if (left < 0.0005) return;
+        const week = weeks.get(weekOf(working[i])) || { first: i, kg: 0 };
+        week.kg += left;
+        weeks.set(weekOf(working[i]), week);
+      });
+      const list = [];
+      for (const w of weeks.values()) {
+        const last = list[list.length - 1];
+        if (last && (w.kg < SMALL_KG || last.kg < SMALL_KG)) last.kg += w.kg;
+        else list.push(w);
+      }
+      let used = 0;
+      let done = 0;
+      list.forEach((w, i) => {
+        used += w.kg;
+        const upTo = i === list.length - 1 ? forCooking : Math.min(forCooking, whole(used));
+        put(String(r.bomRoot), Math.max(0, w.first - 1), round3(upTo - done));
+        done = Math.max(done, upTo);
+      });
+      // The rest of it is for sale, like any other product.
+      if (toPlace(r) - done > 0.0005) spread(String(r.bomRoot), round3(toPlace(r) - done));
+    }
+  }
+
+  const days = gone.map((d) => ({ date: d.date, bomRoot: d.bomRoot, kg: d.kg }));
+  for (const [root, kgs] of placed) {
+    kgs.forEach((kg, i) => {
+      if (kg > 0) days.push({ date: working[i], bomRoot: onPlan.get(root).bomRoot, kg });
+    });
+  }
   plan.days = days.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** How the month is going against the plan: batches, pouches and boxes made. */
-async function progress(plan) {
-  const start = dayToDate(`${plan.month}-01`);
-  const end = dayToDate(`${addMonths(plan.month, 1)}-01`);
-  const [batches, packs] = await Promise.all([
-    PmsBatch.find({ date: { $gte: start, $lt: end }, status: { $in: ['requested', 'draft', 'posted'] } })
-      .select('bomRoot status outputs.item outputs.goodQty totals.goodKg')
-      .lean(),
-    PmsPacking.find({ date: { $gte: start, $lt: end }, status: 'posted' }).select('lines.fg lines.boxes').lean(),
-  ]);
-  const recipes = {};
-  const made = {};
-  for (const b of batches) {
-    const root = String(b.bomRoot || '');
-    const r = (recipes[root] = recipes[root] || { made: 0, started: 0, goodKg: 0 });
-    if (b.status === 'posted') {
-      r.made += 1;
-      r.goodKg = round3(r.goodKg + (b.totals?.goodKg || 0));
-      for (const o of b.outputs || []) made[String(o.item)] = round3((made[String(o.item)] || 0) + (o.goodQty || 0));
-    } else {
-      r.started += 1;
-    }
-  }
-  for (const p of packs) for (const l of p.lines || []) made[String(l.fg)] = round3((made[String(l.fg)] || 0) + (l.boxes || 0));
-  return { recipes, products: made };
+/** The days spread out by the system again, on a plan already worked out. */
+async function spreadDays(plan) {
+  const [cook, setting] = await Promise.all([kitchen(), Setting.getGlobal()]);
+  plan.daysSet = false;
+  placeDays(plan, cook, setting.pms.maxCookKg);
 }
 
 /**
- * The pouches each day's batches should give, by the pouch's Tally name —
+ * How the month is going against the plan: kilos cooked of each recipe, the
+ * same day by day, and the pouches made.
+ */
+async function progress(plan) {
+  const start = dayToDate(`${plan.month}-01`);
+  const end = dayToDate(`${addMonths(plan.month, 1)}-01`);
+  const batches = await PmsBatch.find({ date: { $gte: start, $lt: end }, status: { $in: ['requested', 'draft', 'posted'] } })
+    .select('number bomRoot bomName date status plannedKg outputs.item outputs.goodQty totals.goodKg')
+    .sort({ number: 1 })
+    .lean();
+  const recipes = {};
+  const days = {};
+  const made = {};
+  for (const b of batches) {
+    const root = String(b.bomRoot || '');
+    const date = b.date.toISOString().slice(0, 10);
+    const r = (recipes[root] = recipes[root] || { madeKg: 0, startedKg: 0, goodKg: 0 });
+    days[date] = days[date] || {};
+    const d = (days[date][root] = days[date][root] || { name: b.bomName, madeKg: 0, startedKg: 0, batches: [] });
+    d.batches.push({ _id: b._id, number: b.number, status: b.status, kg: b.plannedKg });
+    const field = b.status === 'posted' ? 'madeKg' : 'startedKg';
+    r[field] = round3(r[field] + (b.plannedKg || 0));
+    d[field] = round3(d[field] + (b.plannedKg || 0));
+    if (b.status === 'posted') {
+      r.goodKg = round3(r.goodKg + (b.totals?.goodKg || 0));
+      for (const o of b.outputs || []) made[String(o.item)] = round3((made[String(o.item)] || 0) + (o.goodQty || 0));
+    }
+  }
+  return { recipes, days, products: made };
+}
+
+/**
+ * The pouches each day's kilos should give, by the pouch's Tally name —
  * what the Day End Report calls "planned production".
  */
 async function dayEndTargets(plan) {
@@ -432,13 +649,13 @@ async function dayEndTargets(plan) {
   const recipe = new Map(plan.recipes.map((r) => [String(r.bomRoot), r]));
   for (const d of plan.days) {
     const r = recipe.get(String(d.bomRoot));
-    if (!r || !(r.batches > 0)) continue;
+    if (!r || !(r.kg > 0)) continue;
     for (const p of pouches) {
       if (String(p.bomRoot) !== String(d.bomRoot)) continue;
       const name = names.get(String(p.item));
       if (!name) continue;
       const key = `${d.date}|${name}`;
-      want.set(key, (want.get(key) || 0) + (p.planned * d.batches) / r.batches);
+      want.set(key, (want.get(key) || 0) + (p.planned * d.kg) / r.kg);
     }
   }
   for (const [key, qty] of want) want.set(key, Math.round(qty));
@@ -489,95 +706,168 @@ async function feedDayEnd(plan, user) {
 }
 
 /**
- * Raw and packing material the plan's batches between two days will take:
- * batches × the recipe, an empty pouch for every pouch filled, a box for every
- * box packed. `done` (Map 'YYYY-MM-DD|bomRoot' → batches already started) is
- * taken off, so a batch on the floor is not asked for twice.
+ * What cooking one kilo of each recipe on the plan takes and gives, from the
+ * recipe version the plan was made with:
+ *   takes   item id → quantity per cooked kilo (raw and packing material, an
+ *           empty pouch per pouch, and pouches of another SFG if it uses them)
+ *   gives   item id → quantity per cooked kilo, of what other recipes can use
  */
-async function materialNeed(plan, from, to, done = new Map()) {
-  const need = new Map();
-  const want = (id, qty) => {
-    if (id && qty > 0) need.set(String(id), round3((need.get(String(id)) || 0) + qty));
-  };
-  const recipes = new Map((plan.recipes || []).map((r) => [String(r.bomRoot), r]));
-  const inRange = new Map(); // bomRoot → batches still to make in the range
-  for (const d of plan.days || []) {
-    if (d.date < from || d.date > to) continue;
-    const left = Math.max(0, d.batches - (done.get(`${d.date}|${d.bomRoot}`) || 0));
-    if (left > 0) inRange.set(String(d.bomRoot), (inRange.get(String(d.bomRoot)) || 0) + left);
-  }
-  if (!inRange.size) return need;
-
-  const bomIds = [...inRange.keys()].map((root) => recipes.get(root)?.bom).filter(Boolean);
-  const [boms, items] = await Promise.all([
-    PmsBom.find({ _id: { $in: bomIds } }).select('rootId ingredients').lean(),
-    PmsItem.find({ _id: { $in: (plan.products || []).map((p) => p.item) } }).select('pouchItem boxItem packExtras').lean(),
+async function perKilo(plan) {
+  const [boms, pouches] = await Promise.all([
+    PmsBom.find({ _id: { $in: (plan.recipes || []).map((r) => r.bom) } }).select('rootId batchSizeKg ingredients outputs').lean(),
+    PmsItem.find({ _id: { $in: (plan.products || []).filter((p) => p.bomRoot).map((p) => idOf(p.item)) } }).select('pouchItem').lean(),
   ]);
+  const ids = new Set(boms.flatMap((b) => [...(b.ingredients || []), ...(b.outputs || [])].map((l) => String(l.item))));
+  for (const p of pouches) if (p.pouchItem) ids.add(String(p.pouchItem));
+  const items = new Map((await PmsItem.find({ _id: { $in: [...ids] } }).select('code name unit type').lean()).map((i) => [String(i._id), i]));
+  const pouchOf = new Map(pouches.map((p) => [String(p._id), p.pouchItem]));
   const bomOf = new Map(boms.map((b) => [String(b.rootId), b]));
-  const itemOf = new Map(items.map((i) => [String(i._id), i]));
-  const productOf = new Map((plan.products || []).map((p) => [String(p.item), p]));
-
-  for (const [root, batches] of inRange) {
-    const r = recipes.get(root);
-    if (!r || !(r.batches > 0)) continue;
-    const share = batches / r.batches;
-    const lossPct = Math.min(Math.max(r.expectedWastagePct || 0, 0), 99);
-    for (const ing of bomOf.get(root)?.ingredients || []) want(ing.item, batches * ing.qty);
-    for (const p of plan.products || []) {
-      if (p.type === 'sfg' && String(p.bomRoot || '') === root && p.planned > 0) {
-        want(itemOf.get(String(p.item))?.pouchItem, Math.ceil((p.planned * share) / (1 - lossPct / 100)));
-      }
-      // Boxes follow the pouches they are packed from.
-      if (p.type === 'fg' && p.toMake > 0 && p.madeFrom && String(productOf.get(String(p.madeFrom))?.bomRoot || '') === root) {
-        const boxes = Math.ceil(p.toMake * share);
-        want(itemOf.get(String(p.item))?.boxItem, boxes);
-        for (const x of itemOf.get(String(p.item))?.packExtras || []) want(x.item, boxes * x.qty);
-      }
+  const add = (map, id, qty) => {
+    if (id && qty > 0) map.set(String(id), (map.get(String(id)) || 0) + qty);
+  };
+  const out = new Map();
+  for (const r of plan.recipes || []) {
+    const root = String(r.bomRoot);
+    const bom = bomOf.get(root);
+    if (!bom || !(bom.batchSizeKg > 0)) continue;
+    const keep = keepOf(r.expectedWastagePct);
+    const takes = new Map();
+    const gives = new Map();
+    for (const ing of bom.ingredients || []) add(takes, ing.item, ing.qty / bom.batchSizeKg);
+    const sizes = (plan.products || []).filter((p) => String(p.bomRoot || '') === root && p.packGrams > 0);
+    const split = r.kg > 0 && sizes.some((p) => p.planned > 0);
+    for (const p of sizes) {
+      // The split between pouch sizes the plan settled on, else an even one.
+      const each = split ? p.planned / r.kg : (keep * 1000) / p.packGrams / sizes.length;
+      add(gives, idOf(p.item), each);
+      add(takes, pouchOf.get(idOf(p.item)), each / keep);
     }
+    const loose = (bom.outputs || []).map((o) => String(o.item)).filter((id) => items.get(id) && items.get(id).type !== 'sfg');
+    for (const id of loose) {
+      const line = (plan.materials || []).find((m) => idOf(m.item) === id);
+      const share = !sizes.length ? 1 / loose.length : r.kgNeeded > 0 ? (line?.toMake || 0) / r.kgNeeded : 0;
+      add(gives, id, keep * share);
+    }
+    out.set(root, { takes, gives });
   }
-  return need;
+  return { recipes: out, items };
 }
 
-/** Batches already started (in progress or posted), keyed 'YYYY-MM-DD|bomRoot'. */
+/**
+ * What the plan's kilos between two days take and give, in items:
+ *   need    raw and packing material, empty pouches, and pouches of an SFG
+ *           used as an ingredient
+ *   makes   what other recipes can use of what is cooked in those days
+ * `done` (Map 'YYYY-MM-DD|bomRoot' → kilos already started) is taken off, so
+ * a cook on the floor is not asked for twice.
+ */
+async function materialNeed(plan, from, to, done = new Map(), rates = null) {
+  const { recipes, items } = rates || (await perKilo(plan));
+  const need = new Map();
+  const makes = new Map();
+  for (const d of plan.days || []) {
+    if (d.date < from || d.date > to) continue;
+    const r = recipes.get(String(d.bomRoot));
+    const left = Math.max(0, d.kg - (done.get(`${d.date}|${d.bomRoot}`) || 0));
+    if (!r || !(left > 0)) continue;
+    for (const [id, qty] of r.takes) need.set(id, (need.get(id) || 0) + qty * left);
+    for (const [id, qty] of r.gives) makes.set(id, (makes.get(id) || 0) + qty * left);
+  }
+  const weighed = (id) => WEIGHED.includes(items.get(id)?.unit);
+  for (const [id, qty] of need) need.set(id, weighed(id) ? round3(qty) : whole(round3(qty)));
+  for (const [id, qty] of makes) makes.set(id, weighed(id) ? round3(qty) : Math.floor(qty + 1e-6));
+  return { need, makes, items };
+}
+
+/** Kilos already started (in progress or posted), keyed 'YYYY-MM-DD|bomRoot'. */
 async function startedByDay(from, to) {
   const rows = await PmsBatch.find({ date: { $gte: dayToDate(from), $lte: dayToDate(to) }, status: { $in: ['requested', 'draft', 'posted'] } })
-    .select('bomRoot date status number')
+    .select('bomRoot date status number plannedKg')
     .lean();
   const done = new Map();
   for (const b of rows) {
     const key = `${b.date.toISOString().slice(0, 10)}|${b.bomRoot}`;
-    done.set(key, (done.get(key) || 0) + 1);
+    done.set(key, round3((done.get(key) || 0) + (b.plannedKg || 0)));
   }
   return { done, rows };
 }
 
 /**
  * What the approved plans need between two days, in raw and packing material.
- * Returns { need: Map(itemId → qty), plans: [{ _id, number, month }] } — an
- * empty map when no approved plan covers the range.
+ * Returns { need, makes: Map(itemId → qty), madeHere: Set(itemId), plans } —
+ * empty maps when no approved plan covers the range. `madeHere` is what a
+ * recipe cooks: never bought, whether or not these days cook it.
  */
 async function needForRange(from, to) {
   const PmsPlan = require('../models/PmsPlan');
   const months = [];
   for (let m = from.slice(0, 7); m <= to.slice(0, 7); m = addMonths(m, 1)) months.push(m);
-  const plans = await PmsPlan.find({ month: { $in: months }, status: 'approved' }).lean();
+  const [plans, cook] = await Promise.all([PmsPlan.find({ month: { $in: months }, status: 'approved' }).lean(), kitchen()]);
   const need = new Map();
-  if (!plans.length) return { need, plans: [] };
+  const makes = new Map();
+  const madeHere = new Set(cook.makerOf.keys());
+  if (!plans.length) return { need, makes, madeHere, plans: [] };
   const { done } = await startedByDay(from, to);
-  for (const plan of plans) {
-    for (const [id, qty] of await materialNeed(plan, from, to, done)) need.set(id, round3((need.get(id) || 0) + qty));
+  for (const plan of plans.map(inKilos)) {
+    const part = await materialNeed(plan, from, to, done);
+    for (const [id, qty] of part.need) need.set(id, round3((need.get(id) || 0) + qty));
+    for (const [id, qty] of part.makes) makes.set(id, round3((makes.get(id) || 0) + qty));
   }
-  return { need, plans: plans.map((p) => ({ _id: p._id, number: p.number, month: p.month })) };
+  return { need, makes, madeHere, plans: plans.map((p) => ({ _id: p._id, number: p.number, month: p.month })) };
 }
 
 /**
- * The floor's list for a day: per recipe, the batches planned for that day,
- * those left over from earlier days of the month, and how many are started.
- * A batch is started from this list — `left` is what may still be started.
+ * The material a stretch of the plan's days takes — one day, or a week —
+ * against what will be there for it: what is in the plant now, plus what is
+ * cooked here up to then, less what the days before it take. Days gone by are
+ * left out; what they did not make is cooked when it is cooked.
+ */
+async function materialFor(plan, from, to) {
+  const now = today();
+  if (to < now) return [];
+  const start = from < now ? now : from;
+  const monthStartDay = `${plan.month}-01`;
+  const first = now > monthStartDay ? now : monthStartDay;
+  const [{ done }, rates, { makerOf }] = await Promise.all([startedByDay(first, to), perKilo(plan), kitchen()]);
+  const here = await materialNeed(plan, start, to, done, rates);
+  const dayBefore = new Date(dayToDate(start).getTime() - 86400000).toISOString().slice(0, 10);
+  const before = start > first ? await materialNeed(plan, first, dayBefore, done, rates) : { need: new Map(), makes: new Map() };
+  const ids = [...here.need.keys()].filter((id) => rates.items.has(id));
+  const pouches = ids.filter((id) => rates.items.get(id).type === 'sfg');
+  const [at, loose] = await Promise.all([
+    availability(ids.filter((id) => !pouches.includes(id))),
+    pouches.length ? stock.balances({ items: pouches, locations: ['sfg_store'], skipExpired: true }) : [],
+  ]);
+  const get = (map, id) => map.get(id) || 0;
+  return ids
+    .map((id) => {
+      const a = at.get(id);
+      const inPlant = a ? round3(a.inStore + a.onFloor) : sumKg(loose.filter((b) => b.item === id), (b) => b.qty);
+      const free = round3(Math.max(0, inPlant + get(before.makes, id) + get(here.makes, id) - get(before.need, id)));
+      const item = rates.items.get(id);
+      return {
+        item: { _id: item._id, code: item.code, name: item.name, unit: item.unit, type: item.type },
+        need: get(here.need, id), inPlant, free,
+        coming: a ? round3(a.inQc + a.onOrder + a.onIndent) : 0,
+        short: round3(Math.max(0, get(here.need, id) - free)),
+        madeHere: makerOf.has(id),
+      };
+    })
+    .sort((x, y) => (y.short > 0) - (x.short > 0) || x.item.name.localeCompare(y.item.name));
+}
+
+/** A few hundred grams off the planned figure is not work left to do. */
+const leftOver = (planned, left) => (left > Math.max(0.0005, Math.min(1, planned * 0.02)) ? round3(left) : 0);
+
+/**
+ * The floor's list for a day, in kilos: per recipe, what is planned for that
+ * day, what earlier days of the month left over, and what is started. A batch
+ * is started from this list — `leftKg` is what may still be started, in one
+ * go (user, 2026-12-19: 600 kg is made at once, not as six batches).
  */
 async function dayBoard(day = today()) {
   const PmsPlan = require('../models/PmsPlan');
-  const plan = await PmsPlan.findOne({ month: day.slice(0, 7), status: 'approved' }).lean();
+  const plan = inKilos(await PmsPlan.findOne({ month: day.slice(0, 7), status: 'approved' }).lean());
   if (!plan) return { plan: null, date: day, targets: [] };
   const { rows } = await startedByDay(`${plan.month}-01`, day);
   const recipes = new Map(plan.recipes.map((r) => [String(r.bomRoot), r]));
@@ -586,18 +876,14 @@ async function dayBoard(day = today()) {
     if (!board.has(root)) board.set(root, { planned: new Map(), started: new Map(), postedToday: 0, open: [] });
     return board.get(root);
   };
-  const bump = (map, key) => map.set(key, (map.get(key) || 0) + 1);
-  for (const d of plan.days) {
-    if (d.date > day) continue;
-    const l = line(String(d.bomRoot));
-    l.planned.set(d.date, (l.planned.get(d.date) || 0) + d.batches);
-  }
+  const bump = (map, key, kg) => map.set(key, round3((map.get(key) || 0) + kg));
+  for (const d of plan.days) if (d.date <= day) bump(line(String(d.bomRoot)).planned, d.date, d.kg);
   for (const b of rows) {
     const l = line(String(b.bomRoot));
     const on = b.date.toISOString().slice(0, 10);
-    bump(l.started, on);
-    if (on === day && b.status === 'posted') l.postedToday += 1;
-    if (b.status === 'draft' || b.status === 'requested') l.open.push({ _id: b._id, number: b.number, date: b.date, status: b.status });
+    bump(l.started, on, b.plannedKg || 0);
+    if (on === day && b.status === 'posted') l.postedToday = round3(l.postedToday + (b.plannedKg || 0));
+    if (b.status === 'draft' || b.status === 'requested') l.open.push({ _id: b._id, number: b.number, date: b.date, status: b.status, kg: b.plannedKg });
   }
   const targets = [...board.entries()]
     .map(([root, l]) => {
@@ -607,26 +893,27 @@ async function dayBoard(day = today()) {
       // against the days after it.
       let carried = 0;
       for (const d of [...new Set([...l.planned.keys(), ...l.started.keys()])].filter((x) => x < day).sort()) {
-        carried = Math.max(0, carried + (l.planned.get(d) || 0) - (l.started.get(d) || 0));
+        const planned = carried + (l.planned.get(d) || 0);
+        carried = leftOver(planned, Math.max(0, planned - (l.started.get(d) || 0)));
       }
-      const today = l.planned.get(day) || 0;
-      const startedToday = l.started.get(day) || 0;
-      const left = Math.max(0, carried + today - startedToday);
-      const leftToday = Math.max(0, today - startedToday);
+      const kg = l.planned.get(day) || 0;
+      const startedKg = l.started.get(day) || 0;
+      const leftKg = leftOver(carried + kg, Math.max(0, carried + kg - startedKg));
       return {
-        bom: r?.bom || null, bomRoot: root, name: r?.name || 'Recipe', batchSizeKg: r?.batchSizeKg || 0,
-        batches: today, started: startedToday, posted: l.postedToday,
-        left, pending: Math.max(0, left - leftToday), open: l.open,
+        bom: r?.bom || null, bomRoot: root, name: r?.name || 'Recipe', batchSizeKg: r?.batchSizeKg || 0, loose: Boolean(r?.loose),
+        kg, startedKg, postedKg: l.postedToday,
+        leftKg, carriedKg: round3(Math.max(0, leftKg - Math.max(0, kg - startedKg))), open: l.open,
       };
     })
     // A recipe with nothing planned today, nothing left over and nothing on the go is not on the list.
-    .filter((t) => t.bom && (t.batches > 0 || t.left > 0 || t.open.length > 0))
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .filter((t) => t.bom && (t.kg > 0 || t.leftKg > 0 || t.open.length > 0))
+    // What other recipes use is cooked first.
+    .sort((a, b) => b.loose - a.loose || a.name.localeCompare(b.name));
   return { plan: { _id: plan._id, number: plan.number, month: plan.month, monthLabel: monthLabel(plan.month) }, date: day, targets };
 }
 
 module.exports = {
   monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor,
-  workOut, placeDays, progress, feedDayEnd, idOf, matcher,
-  materialNeed, needForRange, dayBoard, availability,
+  workOut, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
+  materialNeed, materialFor, needForRange, dayBoard, availability,
 };

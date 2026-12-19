@@ -260,6 +260,10 @@ const settingSchema = new mongoose.Schema(
       // FG dispatch screen offers the CRM's invoiced sales orders to send
       // against. Off until the FG items are tied to their Tally names.
       dispatchLink: { type: Boolean, default: false },
+      // The most kilos of one product cooked in a day: above it the monthly
+      // plan puts a product on several days. 0 = no limit, the whole quantity
+      // is cooked in one go — the user's choice, 2026-12-19.
+      maxCookKg: { type: Number, default: 0, min: 0 },
       // An approved monthly plan writes its day targets (pouches, by the
       // item's Tally name) as the Day End Report's planned production. Off
       // until the pouch items carry their Tally names.

@@ -5,8 +5,10 @@ const STATUSES = ['draft', 'pending', 'active', 'archived'];
 /**
  * A recipe (bill of material). Every recipe is tagged with what it makes:
  *
- *  - 'sfg': a cooked product — the raw material for one batch, and the pouch
- *    sizes (SKUs, SFG items) the batch is filled into. Batches are made from it.
+ *  - 'sfg': a cooked product — the raw material for a given number of kilos,
+ *    and the pouch sizes (SKUs, SFG items) it is filled into. An ingredient
+ *    can itself be made here: pouches of another SFG, or a raw material
+ *    another recipe cooks and keeps loose (an output that is an RM item).
  *  - 'fg':  one box of a finished product (an FG item) — how many pouches of
  *    one SFG go in, plus any raw or packing material (carton, leaflet, tape),
  *    all per one box. Packing and the plan follow it once it is approved.
@@ -30,7 +32,8 @@ const pmsBomSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     // SFG recipes: batch numbers are this prefix plus a running number: MG-0412.
     batchPrefix: { type: String, trim: true, uppercase: true, default: '' },
-    // Cooked quantity one batch gives, in kg, before filling.
+    // The kilos the ingredient quantities below are for. A batch can be any
+    // size; its material is worked out from these.
     batchSizeKg: { type: Number, required: true, min: 0 },
     // Loss expected between cooking and good pouches, as % of the batch.
     expectedWastagePct: { type: Number, default: 0, min: 0, max: 100 },
@@ -45,7 +48,8 @@ const pmsBomSchema = new mongoose.Schema(
       ],
       default: [],
     },
-    // SFG recipes: the pouch sizes (SKUs) the batch is filled into.
+    // SFG recipes: the pouch sizes (SKUs) the batch is filled into, and any
+    // raw material (RM item, in kg) it is kept as for other recipes.
     outputs: {
       type: [{ _id: false, item: { type: mongoose.Schema.Types.ObjectId, ref: 'PmsItem', required: true } }],
       default: [],

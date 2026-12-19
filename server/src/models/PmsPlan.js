@@ -8,10 +8,17 @@ const mongoose = require('mongoose');
  *                          three months plus the open orders, edited by the
  *                          planner
  *   what must we make      demand + what to keep, less what is in the store →
- *                          pouches to fill → batches of each recipe
- *   what must we buy       the recipes give the raw and packing material the
- *                          batches need; less what is in the plant and already
+ *                          pouches to fill → kilos of each recipe to cook
+ *   what must we buy       the recipes give the raw and packing material those
+ *                          kilos need; less what is in the plant and already
  *                          on its way → the indent to purchase
+ *
+ * Everything is planned in kilos, not batches (user, 2026-12-19): 600 kg of a
+ * product is made in one go. Plans made before that carry `batches`; they are
+ * read as kilos (services/pmsPlan.service.js inKilos).
+ *
+ * A recipe can also cook what other recipes use — ginger garlic paste, say.
+ * Such material is planned to be made, not bought.
  *
  *  draft      the planner is working on it; every save works the figures out
  *             again from the live stock.
@@ -47,9 +54,11 @@ const productSchema = new mongoose.Schema(
     stock: { type: Number, default: 0 }, // in its own store when worked out
     // SFG: pouches that will go into boxes this month.
     forPacking: { type: Number, default: 0 },
+    // SFG: pouches other recipes on this plan take as an ingredient.
+    forCooking: { type: Number, default: 0 },
     // SFG: pouches to fill. FG: boxes to pack.
     toMake: { type: Number, default: 0 },
-    // SFG: good pouches the planned batches are expected to give (whole batches
+    // SFG: good pouches the planned kilos are expected to give (whole kilos
     // are cooked, so this is toMake or a little over).
     planned: { type: Number, default: 0 },
   },
@@ -64,12 +73,22 @@ const recipeSchema = new mongoose.Schema(
     version: { type: Number, default: 1 },
     batchSizeKg: { type: Number, default: 0 },
     expectedWastagePct: { type: Number, default: 0 },
+    kgNeeded: { type: Number, default: 0 }, // good kg the plan asks of it
+    // Kilos to cook in the month: what is needed plus the expected loss, in
+    // whole kilos, unless the planner typed a figure.
+    suggestedKg: { type: Number, default: 0 },
+    kg: { type: Number, default: null },
+    kgSet: { type: Boolean, default: false },
+    plannedKg: { type: Number, default: 0 }, // good kg those kilos should give
+    // Part of kgNeeded that goes into other recipes, not into sales.
+    forCookingKg: { type: Number, default: 0 },
+    loose: { type: Boolean, default: false }, // makes only material for other recipes
+
+    // Plans made in batches, before 2026-12-19.
     goodKgPerBatch: { type: Number, default: 0 },
-    kgNeeded: { type: Number, default: 0 },
     suggestedBatches: { type: Number, default: 0 },
     batches: { type: Number, default: 0 },
-    batchesSet: { type: Boolean, default: false }, // typed by the planner
-    plannedKg: { type: Number, default: 0 }, // good kg the batches should give
+    batchesSet: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -83,6 +102,8 @@ const materialSchema = new mongoose.Schema(
     inQc: { type: Number, default: 0 }, // received, waiting for QC
     onOrder: { type: Number, default: 0 }, // on purchase orders, not yet received
     onIndent: { type: Number, default: 0 }, // asked of purchase, not yet ordered
+    madeHere: { type: Boolean, default: false }, // a recipe makes it: cooked, not bought
+    toMake: { type: Number, default: 0 }, // madeHere: what the plan has to cook of it
     toBuy: { type: Number, default: 0 },
     rate: { type: Number, default: 0 }, // what the item costs today
     value: { type: Number, default: 0 }, // toBuy at that rate
@@ -105,21 +126,23 @@ const pmsPlanSchema = new mongoose.Schema(
     // Things the planner should know: a pouch with no recipe, a box with no pouch…
     warnings: { type: [String], default: [] },
     totals: {
-      batches: { type: Number, default: 0 },
-      kg: { type: Number, default: 0 },
+      batches: { type: Number, default: 0 }, // plans made in batches
+      kg: { type: Number, default: 0 }, // kilos to cook in the month
+      recipes: { type: Number, default: 0 }, // products cooked
       toBuyLines: { type: Number, default: 0 },
       toBuyValue: { type: Number, default: 0 },
     },
     computedAt: { type: Date, default: null },
 
-    // Day targets: how many batches of each recipe on each day of the month.
+    // Day targets: the kilos of each recipe to cook on each day of the month.
     days: {
       type: [
         {
           _id: false,
           date: { type: String, required: true }, // IST 'YYYY-MM-DD'
           bomRoot: { type: mongoose.Schema.Types.ObjectId, required: true },
-          batches: { type: Number, required: true, min: 0 },
+          kg: { type: Number, default: null, min: 0 },
+          batches: { type: Number, default: undefined, min: 0 }, // plans made in batches
         },
       ],
       default: [],

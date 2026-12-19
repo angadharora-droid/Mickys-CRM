@@ -63,11 +63,13 @@ function Choice({ id, label, options, value, onChange }) {
  * store (the material indent). The batch waits until the store gives it —
  * without that it cannot be filled in (user, 2026-12-15).
  *
- * `planned` ({ bom, name, batchSizeKg }) starts a batch of today's plan with
- * the recipe and size fixed; without it the production head or management
- * picks any approved recipe, day and size (a batch outside the plan).
+ * `planned` ({ bom, name, leftKg }) starts what today's plan still asks of a
+ * product: all of it in one go — 600 kg is one batch, not six (user,
+ * 2026-12-19) — unless fewer kilos are typed. Without it the production head
+ * or management picks any approved recipe, day and kilos (a batch outside the
+ * plan). `anyKg` is for the desks that may make more than the plan asks.
  */
-export function StartBatchDialog({ open, onOpenChange, planned = null, date: fixedDate = '' }) {
+export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = false, date: fixedDate = '' }) {
   const navigate = useNavigate();
   const [recipes, setRecipes] = useState(null);
   const [bom, setBom] = useState('');
@@ -85,7 +87,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
 
   useEffect(() => {
     if (!open) return;
-    setError(''); setDate(fixedDate || todayIst()); setRecipes(null);
+    setError(''); setDate(fixedDate || todayIst()); setRecipes(null); setUsing({});
     api.get('/pms/batches/recipes')
       .then((res) => {
         const { shifts = [], lines = [], retorts = [], nextCycle = '' } = res.data.meta || {};
@@ -98,16 +100,21 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
         setRecipes(res.data.data);
         const pick = planned ? res.data.data.find((r) => r._id === String(planned.bom)) : res.data.data.length === 1 ? res.data.data[0] : null;
         setBom(pick?._id || '');
-        setKg(pick ? String(planned?.batchSizeKg || pick.batchSizeKg) : '');
+        setKg(pick ? String(planned?.leftKg || pick.batchSizeKg) : '');
       })
       .catch((err) => { toast.error(apiError(err)); onOpenChange(false); });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const recipe = recipes?.find((r) => r._id === bom);
   const scale = recipe?.batchSizeKg > 0 && num(kg) > 0 ? num(kg) / recipe.batchSizeKg : 1;
-  // The recipe's quantity for this size; what is typed overrides it.
+  // Material kept loose for other recipes is not filled into pouches, so it goes into no retort.
+  const fills = (recipe?.outputs || []).some((o) => !o.loose);
+  const askRetort = fills && lists.retorts.length > 0;
+  const over = planned && !anyKg && num(kg) > planned.leftKg + 0.0005;
+  // The recipe's quantity for these kilos; what is typed overrides it. Pouches
+  // of another product are opened whole.
   const lines = (recipe?.ingredients || []).map((i) => {
-    const need = r3(i.qty * scale);
+    const need = i.type === 'sfg' ? Math.ceil(r3(i.qty * scale)) : r3(i.qty * scale);
     const typed = using[i.item];
     const qty = typed === undefined || typed === '' ? need : num(typed);
     const have = r3(num(i.inStore) + num(i.onFloor));
@@ -120,15 +127,16 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
   const submit = async (e) => {
     e.preventDefault();
     if (!recipe) return setError('Choose the recipe');
-    if (!(num(kg) > 0)) return setError('Enter the batch size in kg');
+    if (!(num(kg) > 0)) return setError('Enter how many kilos to make');
+    if (over) return setError(`Only ${fmtQty(planned.leftKg, 'kg')} is left to make today. Ask the production head if more is needed.`);
     if (!planned && lists.shifts.length && !shift) return setError('Choose the shift');
     if (!planned && lists.lines.length && !line) return setError('Choose the line');
-    if (lists.retorts.length && !retort) return setError('Choose the retort');
-    if (anyShort) return setError('There is not enough of the material marked in red. Ask purchase for it, or enter less.');
+    if (askRetort && !retort) return setError('Choose the retort');
+    if (anyShort) return setError('There is not enough of the material marked in red. Get it first, or make fewer kilos.');
     setBusy(true);
     try {
       const res = await api.post('/pms/batches', {
-        bom, date, plannedKg: kg, shift, line, retort, retortCycle: cycle.trim(),
+        bom, date, plannedKg: kg, shift, line, retort: askRetort ? retort : '', retortCycle: askRetort ? cycle.trim() : '',
         uses: lines.map((l) => ({ item: l.item, qty: l.qty })),
       });
       toast.success(res.data.message);
@@ -145,9 +153,9 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
     <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{planned ? `Start a batch of ${planned.name}` : 'Start a batch outside the plan'}</DialogTitle>
+          <DialogTitle>{planned ? `Make ${planned.name}` : 'Start a batch outside the plan'}</DialogTitle>
           <DialogDescription>
-            Check the material you need. Pressing the button asks the RM store for it and gives the batch its number (it goes on the pouches). You can fill in the batch once the store gives the material.
+            Check the kilos and the material. Pressing the button asks the RM store for it and gives the batch its number. You can fill in the batch once the store gives the material.
           </DialogDescription>
         </DialogHeader>
         {!recipes ? (
@@ -168,7 +176,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
                   <Field label="Production day" htmlFor="start-date" required>
                     <Input id="start-date" type="date" className="h-10" value={date} max={todayIst()} onChange={(e) => setDate(e.target.value)} />
                   </Field>
-                  <Field label="Batch size" htmlFor="start-kg" required hint={recipe ? `Recipe: ${fmtQty(recipe.batchSizeKg, 'kg')}` : undefined}>
+                  <Field label="Kilos to make" htmlFor="start-kg" required hint="All of it is one batch.">
                     <NumberField id="start-kg" unit="kg" value={kg} onChange={(e) => { setKg(e.target.value); setUsing({}); setError(''); }} />
                   </Field>
                 </div>
@@ -184,7 +192,20 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
                 )}
               </>
             )}
-            {lists.retorts.length > 0 && (
+            {planned && recipe && (
+              <div className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
+                <Field label="Kilos to make" htmlFor="start-kg" required error={over ? `Only ${fmtQty(planned.leftKg, 'kg')} is left today` : undefined}>
+                  <NumberField id="start-kg" unit="kg" value={kg} aria-invalid={Boolean(over)} onChange={(e) => { setKg(e.target.value); setUsing({}); setError(''); }} />
+                </Field>
+                <p className="pt-7 text-sm text-muted-foreground">
+                  {num(kg) < planned.leftKg - 0.0005 && num(kg) > 0
+                    ? <>{fmtQty(r3(planned.leftKg - num(kg)), 'kg')} stays on today&rsquo;s list.</>
+                    : <>Everything left for today, made in one go as one batch.</>}
+                  {' '}Batch number starts <span className="font-mono font-semibold text-foreground">{recipe.batchPrefix}</span>.
+                </p>
+              </div>
+            )}
+            {askRetort && (
               <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_10rem]">
                 {lists.retorts.length > 1 ? (
                   <Field label="Retort" htmlFor="start-retort" required>
@@ -200,12 +221,6 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
                 </Field>
               </div>
             )}
-            {planned && recipe && (
-              <p className="text-sm text-muted-foreground">
-                {fmtQty(num(kg), 'kg')} batch · today · batch number starts <span className="font-mono font-semibold text-foreground">{recipe.batchPrefix}</span>
-              </p>
-            )}
-
             {recipe && (
               <div className="overflow-hidden rounded-lg border">
                 <table className="w-full text-sm">
@@ -214,13 +229,16 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
                       <th className="px-3 py-2 text-left">Material</th>
                       <th className="px-3 py-2 text-right">Recipe</th>
                       <th className="w-36 px-3 py-2 text-right">Using</th>
-                      <th className="px-3 py-2 text-right">In store</th>
+                      <th className="px-3 py-2 text-right">In the store</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
                     {lines.map((l) => (
                       <tr key={l.item} className={cn(l.short && 'bg-destructive/5')}>
-                        <td className="px-3 py-2 font-medium">{l.name}</td>
+                        <td className="px-3 py-2">
+                          <span className="font-medium">{l.name}</span>
+                          {l.madeHere && <span className="block text-xs text-muted-foreground">{l.type === 'sfg' ? `Made here — pouches from the SFG store${l.packGrams > 0 ? `, ${fmtQty((l.qty * l.packGrams) / 1000, 'kg')}` : ''}` : 'Made here'}</span>}
+                        </td>
                         <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">{fmtQty(l.need, l.unit)}</td>
                         <td className="px-3 py-1.5">
                           <NumberField
@@ -234,7 +252,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, date: fix
                         <td className="px-3 py-2 text-right tabular-nums">
                           <span className={cn(l.short && 'font-semibold text-destructive')}>{fmtQty(num(l.inStore), l.unit)}</span>
                           {num(l.onFloor) > 0 && <span className="block text-xs text-muted-foreground">+ {fmtQty(num(l.onFloor), l.unit)} on the floor</span>}
-                          {l.short && <span className="block text-xs font-medium text-destructive"><TriangleAlert className="mr-0.5 inline h-3 w-3" />Not enough</span>}
+                          {l.short && <span className="block text-xs font-medium text-destructive"><TriangleAlert className="mr-0.5 inline h-3 w-3" />{l.madeHere ? 'Make it first' : 'Not enough'}</span>}
                         </td>
                       </tr>
                     ))}
@@ -350,8 +368,8 @@ export default function PlantBatches() {
                         {b.reportDone === false && <Chip tone="warn" icon={Clock}>Batch report to fill</Chip>}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {b.bomName} · {formatDate(b.date)}{shiftLine(b) ? ` · ${shiftLine(b)}` : ''} · {fmtQty(b.plannedKg, 'kg')} batch
-                        {b.outputs.length > 0 ? ` · ${b.outputs.map((o) => `${fmtQty(o.goodQty)} × ${o.name}`).join(', ')}` : ''}
+                        {b.bomName} · {formatDate(b.date)}{shiftLine(b) ? ` · ${shiftLine(b)}` : ''} · {fmtQty(b.plannedKg, 'kg')}
+                        {b.outputs.length > 0 ? ` · ${b.outputs.map((o) => (o.loose ? `${fmtQty(o.goodQty, o.unit)} of ${o.name}` : `${fmtQty(o.goodQty)} × ${o.name}`)).join(', ')}` : ''}
                       </p>
                     </div>
                     {b.costPerKg !== undefined && b.status === 'posted' && (
@@ -454,6 +472,8 @@ function BatchReportCard({ doc, meta, onSaved }) {
   useEffect(() => { setForm(reportForm(doc)); setEditing(!doc.report?.at && canFill); }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const outs = doc.outputs.filter((o) => o.item);
+  // Material kept loose is not filled: no pouches and no retort cycles to write.
+  const fills = outs.some((o) => !o.loose);
   const retorts = meta?.retorts || [];
   const hints = meta?.hints || {};
   const day = new Date(doc.date).toISOString().slice(0, 10);
@@ -487,7 +507,7 @@ function BatchReportCard({ doc, meta, onSaved }) {
       const res = await api.put(`/pms/batches/${doc._id}/report`, {
         machine: form.machine.trim(), kettleKg: num(form.kettleKg), runTime: form.runTime, machineOperator: form.machineOperator.trim(),
         kettleOperator: form.kettleOperator.trim(), lot: form.lot.trim(), note: form.note.trim(),
-        cycles: form.cycles.map((c) => ({ retort: c.retort, cycleNo: c.cycleNo.trim(), item: c.item || null, start: c.start, end: c.end, pouches: c.pouches === '' ? undefined : num(c.pouches) })),
+        cycles: (fills ? form.cycles : []).map((c) => ({ retort: c.retort, cycleNo: c.cycleNo.trim(), item: c.item || null, start: c.start, end: c.end, pouches: c.pouches === '' ? undefined : num(c.pouches) })),
       });
       toast.success(res.data.message);
       onSaved();
@@ -543,12 +563,12 @@ function BatchReportCard({ doc, meta, onSaved }) {
               </Field>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              <Stat label="In good + QC pouches" value={fmtQty(pouchKg, 'kg')} />
-              <Stat label="Loss (kettle − pouches)" value={loss === null ? '—' : fmtQty(loss, 'kg')} />
+              <Stat label={fills ? 'In good + QC pouches' : 'Put into the store'} value={fmtQty(pouchKg, 'kg')} />
+              <Stat label={fills ? 'Loss (kettle − pouches)' : 'Loss'} value={loss === null ? '—' : fmtQty(loss, 'kg')} />
               <Stat label="Loss %" value={lossPct === null ? '—' : `${fmtQty(lossPct)}%`} />
             </div>
 
-            <div>
+            {fills && <div>
               <p className="mb-2 text-sm font-medium">Retort cycles</p>
               <div className="overflow-x-auto rounded-lg border">
                 <table className="w-full min-w-[40rem] text-sm">
@@ -600,7 +620,7 @@ function BatchReportCard({ doc, meta, onSaved }) {
               </div>
               {errors.cycles && <p className="mt-1.5 text-xs text-destructive" role="alert">{errors.cycles}</p>}
               <Button type="button" variant="outline" size="sm" className="mt-2 h-10" onClick={addCycle}><Plus className="h-4 w-4" /> Add a cycle</Button>
-            </div>
+            </div>}
 
             <Field label="Note" htmlFor="report-note" hint="Optional — anything the floor wants on record.">
               <Input id="report-note" className="h-10" value={form.note} maxLength={600} autoComplete="off" onChange={set('note')} />
@@ -683,7 +703,7 @@ export function BatchForm() {
       setOuts(d.outputs.filter((o) => o.item).map((o) => {
         const filled = o.goodQty + o.rejectedQty + o.sampleQty;
         return {
-          id: o.item._id, item: o.item, pouch: o.pouchItem, packGrams: o.packGrams || o.item.packGrams,
+          id: o.item._id, item: o.item, loose: Boolean(o.loose), pouch: o.pouchItem, packGrams: o.packGrams || o.item.packGrams,
           good: o.goodQty ? String(o.goodQty) : '', rejected: o.rejectedQty ? String(o.rejectedQty) : '', reason: o.rejectReason || '',
           sample: o.sampleQty ? String(o.sampleQty) : '',
           // Blank means "one empty pouch per pouch filled".
@@ -721,10 +741,16 @@ export function BatchForm() {
   const editable = draft && meta?.canMake;
   const showCost = Boolean(meta?.showCost);
   const expected = doc.totals?.expectedYieldPct ?? 100 - (doc.expectedWastagePct || 0);
-  const planned = (u) => r3(u.perKg * num(kg));
+  // Pouches of another product are opened whole.
+  const planned = (u) => (u.item?.type === 'sfg' ? Math.ceil(r3(u.perKg * num(kg))) : r3(u.perKg * num(kg)));
+  const fills = outs.some((o) => !o.loose);
+  const keepsLoose = outs.some((o) => o.loose);
   // What the batch can still draw: the floor first (what was taken at the
-  // start), then straight from the RM store.
-  const onFloor = (itemId) => r3((doc.onFloor?.[itemId] || 0) + (doc.inStore?.[itemId] || 0));
+  // start), then straight from its store. An item added by hand brings its own figure.
+  const onFloor = (itemId) => {
+    const added = uses.find((u) => u.item?._id === itemId && u.item.stock !== undefined);
+    return added ? added.item.stock : r3((doc.onFloor?.[itemId] || 0) + (doc.inStore?.[itemId] || 0));
+  };
   const filledOf = (o) => num(o.good) + num(o.rejected) + num(o.sample);
 
   const setUse = (key, patch) => { setUses((us) => us.map((u) => (u.key === key ? { ...u, ...patch } : u))); setErrors((er) => ({ ...er, [key]: undefined, uses: undefined })); };
@@ -745,7 +771,7 @@ export function BatchForm() {
   };
 
   const onSave = async () => {
-    if (!(num(kg) > 0)) { setErrors({ kg: 'Enter the batch size in kg' }); return focusFirst({ kg: 1 }); }
+    if (!(num(kg) > 0)) { setErrors({ kg: 'Enter the kilos cooked' }); return focusFirst({ kg: 1 }); }
     setBusy('save');
     try {
       const res = await api.put(`/pms/batches/${id}`, body());
@@ -762,15 +788,15 @@ export function BatchForm() {
   /** Everything the server would refuse, said next to the field before the confirm opens. */
   const checkPost = () => {
     const found = {};
-    if (!(num(kg) > 0)) found.kg = 'Enter the batch size in kg';
+    if (!(num(kg) > 0)) found.kg = 'Enter the kilos cooked';
     if (shifts.length && !shift) found.shift = 'Choose the shift that made this batch';
     if (lines.length && !line) found.line = 'Choose the line this batch ran on';
     const used = uses.filter((u) => u.item && num(u.qty) > 0);
     if (used.length === 0) found.uses = 'Enter what was used to make this batch';
-    for (const u of used) if (num(u.qty) > onFloor(u.item._id) + 0.0005) found[u.key] = `Only ${fmtQty(onFloor(u.item._id), u.item.unit)} is in stock — ask purchase for it, or enter less`;
-    if (!outs.some((o) => filledOf(o) > 0)) found.outs = 'Enter how many pouches were filled';
+    for (const u of used) if (num(u.qty) > onFloor(u.item._id) + 0.0005) found[u.key] = `Only ${fmtQty(onFloor(u.item._id), u.item.unit)} is in stock — get more first, or enter less`;
+    if (!outs.some((o) => filledOf(o) > 0)) found.outs = fills ? 'Enter how many pouches were filled' : 'Enter how many kilos came out';
     for (const o of outs) {
-      if (num(o.good) > 0 && (o.checks || []).some((c) => !c.ok)) found[o.id] = 'Tick every QC check before posting — pouches that did not pass are rejected, not posted as good';
+      if (num(o.good) > 0 && (o.checks || []).some((c) => !c.ok)) found[o.id] = `Tick every QC check before posting${o.loose ? '' : ' — pouches that did not pass are rejected, not posted as good'}`;
       else if (num(o.rejected) > 0 && !o.reason.trim()) found[o.id] = 'Say why the pouches were rejected';
       else if (o.pouch && o.pouchQty !== '' && num(o.pouchQty) < filledOf(o)) found[o.id] = `${filledOf(o)} pouches were filled, so at least that many empty pouches were used`;
       else if (o.pouch && Math.max(num(o.pouchQty), filledOf(o)) > onFloor(o.pouch._id) + 0.0005) found[o.id] = `Only ${fmtQty(onFloor(o.pouch._id), o.pouch.unit)} of ${o.pouch.name} is in stock`;
@@ -817,13 +843,14 @@ export function BatchForm() {
 
   const T = doc.totals || {};
   const usedIds = uses.filter((u) => u.item).map((u) => u.item._id);
-  const good = outs.reduce((s, o) => s + num(o.good), 0);
+  const good = outs.reduce((s, o) => s + (o.loose ? 0 : num(o.good)), 0);
+  const looseKg = r3(outs.reduce((s, o) => s + (o.loose ? num(o.good) : 0), 0));
   const rejected = outs.reduce((s, o) => s + num(o.rejected), 0);
   const sample = outs.reduce((s, o) => s + num(o.sample), 0);
   const signOff = doc.status === 'posted' ? doc.approval?.status || '' : '';
   const canSign = signOff === 'pending' && Boolean(meta?.canApprove);
   // Nothing to pack when the batch gave no good pouch.
-  const canPack = Boolean(meta?.canMake) && doc.status === 'posted' && doc.totals?.goodKg > 0;
+  const canPack = Boolean(meta?.canMake) && doc.status === 'posted' && doc.outputs.some((o) => !o.loose && o.goodQty > 0);
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -854,7 +881,7 @@ export function BatchForm() {
             <AlertDescription>
               {canSign
                 ? 'This form is waiting for your sign-off. Check what was used, the pouches counted and the reasons for any rejects.'
-                : 'Posted, and waiting for the production head to sign it off. The pouches are already in the SFG store.'}
+                : 'Posted, and waiting for the production head to sign it off. What it made is already in the store.'}
             </AlertDescription>
           </Alert>
         )}
@@ -879,10 +906,11 @@ export function BatchForm() {
             <CardContent className="space-y-4 p-4 sm:p-6">
               <YieldBar goodKg={T.goodKg || 0} plannedKg={doc.plannedKg} expected={expected} final />
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                <Stat label="Good pouches" value={fmtQty(doc.outputs.reduce((s, o) => s + o.goodQty, 0))} sub={fmtQty(T.goodKg, 'kg')} />
-                <Stat label="Rejected" value={fmtQty(doc.outputs.reduce((s, o) => s + o.rejectedQty, 0))} sub={fmtQty(T.rejectedKg, 'kg')} />
-                <Stat label="QC samples" value={fmtQty(doc.outputs.reduce((s, o) => s + o.sampleQty, 0))} sub={fmtQty(T.sampleKg, 'kg')} />
-                {showCost ? <Stat label="Cost per good kg" value={T.goodKg > 0 ? fmtMoney(T.costPerKg, { paise: true }) : '—'} sub={`${fmtMoney(T.totalCost)} in all`} /> : <Stat label="Production day" value={formatDate(doc.date)} sub={`${fmtQty(doc.plannedKg, 'kg')} batch`} />}
+                {keepsLoose && <Stat label="Kept loose" value={fmtQty(doc.outputs.reduce((s, o) => s + (o.loose ? o.goodQty : 0), 0), 'kg')} sub="in the RM store" />}
+                {fills && <Stat label="Good pouches" value={fmtQty(doc.outputs.reduce((s, o) => s + (o.loose ? 0 : o.goodQty), 0))} sub={keepsLoose ? undefined : fmtQty(T.goodKg, 'kg')} />}
+                {fills && <Stat label="Rejected" value={fmtQty(doc.outputs.reduce((s, o) => s + o.rejectedQty, 0))} sub={fmtQty(T.rejectedKg, 'kg')} />}
+                {fills && <Stat label="QC samples" value={fmtQty(doc.outputs.reduce((s, o) => s + o.sampleQty, 0))} sub={fmtQty(T.sampleKg, 'kg')} />}
+                {showCost ? <Stat label="Cost per good kg" value={T.goodKg > 0 ? fmtMoney(T.costPerKg, { paise: true }) : '—'} sub={`${fmtMoney(T.totalCost)} in all`} /> : <Stat label="Production day" value={formatDate(doc.date)} sub={`${fmtQty(doc.plannedKg, 'kg')} cooked`} />}
               </div>
             </CardContent>
           </Card>
@@ -898,7 +926,7 @@ export function BatchForm() {
               <Field label="Production day" htmlFor="batch-date">
                 <Input id="batch-date" type="date" className="h-11 sm:h-10" value={date} max={todayIst()} onChange={(e) => setDate(e.target.value)} />
               </Field>
-              <Field label="Batch size" htmlFor="batch-kg" error={errors.kg} hint="Changing it rescales the recipe quantities.">
+              <Field label="Kilos cooked" htmlFor="batch-kg" error={errors.kg} hint="Changing it changes the recipe quantities with it.">
                 <NumberField id="batch-kg" unit="kg" value={kg} onChange={(e) => { setKg(e.target.value); setErrors((er) => ({ ...er, kg: undefined })); }} aria-invalid={Boolean(errors.kg)} />
               </Field>
               {(shifts.length > 0 || shift) && (
@@ -948,14 +976,14 @@ export function BatchForm() {
                             <div className="min-w-0">
                               <p className="font-medium leading-snug">{u.item.name}</p>
                               <p className="mt-0.5 text-xs text-muted-foreground">
-                                Recipe <span className="tabular-nums">{fmtQty(planned(u), u.item.unit)}</span> · in stock <span className={cn('tabular-nums', short && 'font-medium text-amber-700 dark:text-amber-400')}>{fmtQty(onFloor(u.item._id), u.item.unit)}</span>
+                                Recipe <span className="tabular-nums">{fmtQty(planned(u), u.item.unit)}</span> · {u.item.type === 'sfg' ? 'in the SFG store' : 'in stock'} <span className={cn('tabular-nums', short && 'font-medium text-amber-700 dark:text-amber-400')}>{fmtQty(onFloor(u.item._id), u.item.unit)}</span>
                               </p>
                             </div>
                           ) : (
                             <div className="min-w-0">
                               <label htmlFor={`batch-item-${u.key}`} className="mb-1 block text-xs text-muted-foreground">Other material used</label>
-                              <ItemPicker id={`batch-item-${u.key}`} types={['rm', 'pm']} stockAt="floor" value={u.item} exclude={usedIds}
-                                onChange={(item) => setUse(u.key, { item })} placeholder="Search raw or packing material…" />
+                              <ItemPicker id={`batch-item-${u.key}`} types={['rm', 'pm', 'sfg']} stockAt="batch" value={u.item} exclude={usedIds}
+                                onChange={(item) => setUse(u.key, { item })} placeholder="Search material, or pouches of another product…" />
                             </div>
                           )}
                           <div>
@@ -974,7 +1002,7 @@ export function BatchForm() {
                         {errors[u.key] ? (
                           <p className="mt-1.5 text-xs text-destructive" role="alert">{errors[u.key]}</p>
                         ) : short ? (
-                          <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400"><TriangleAlert className="h-3.5 w-3.5 shrink-0" /> More than is in stock — {fmtQty(r3(num(u.qty) - onFloor(u.item._id)), u.item.unit)} short. Ask purchase for it, or enter less.</p>
+                          <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-amber-700 dark:text-amber-400"><TriangleAlert className="h-3.5 w-3.5 shrink-0" /> More than is in stock — {fmtQty(r3(num(u.qty) - onFloor(u.item._id)), u.item.unit)} short. Get more first, or enter less.</p>
                         ) : diff !== 0 && u.qty !== '' ? (
                           <p className="mt-1.5 text-xs text-muted-foreground">{diff > 0 ? `${fmtQty(diff, u.item.unit)} more than` : `${fmtQty(-diff, u.item.unit)} less than`} the recipe</p>
                         ) : null}
@@ -1015,8 +1043,13 @@ export function BatchForm() {
         {/* ---- pouches ---- */}
         {!requested && <Card>
           <CardHeader className="pb-3">
-            <CardTitle>Pouches filled</CardTitle>
-            <CardDescription>{editable ? 'Count each pouch size. Good pouches go into the SFG store under this batch number.' : doc.status === 'posted' && !(T.goodKg > 0) ? 'No good pouch came out of this batch, so nothing went into the SFG store.' : `Batch ${doc.number} in the SFG store`}</CardDescription>
+            <CardTitle>{fills ? 'Pouches filled' : 'What came out'}</CardTitle>
+            <CardDescription>
+              {!fills
+                ? (editable ? 'Weigh what came out. It is kept loose in the RM store, in kilos, for the recipes that use it.' : `Batch ${doc.number} in the RM store, for other recipes`)
+                : editable ? 'Count each pouch size. Good pouches go into the SFG store under this batch number.'
+                  : doc.status === 'posted' && !(T.goodKg > 0) ? 'No good pouch came out of this batch, so nothing went into the SFG store.' : `Batch ${doc.number} in the SFG store`}
+            </CardDescription>
           </CardHeader>
           <CardContent className={editable ? 'space-y-3' : 'p-0'}>
             {editable ? (
@@ -1025,8 +1058,12 @@ export function BatchForm() {
                   const filled = filledOf(o);
                   return (
                     <div key={o.id} className="rounded-lg border p-3">
-                      <p className="font-medium leading-snug">{o.item.name} <span className="text-xs font-normal text-muted-foreground">· {fmtQty(o.packGrams, 'g')} each</span></p>
-                      <div className="mt-2 grid grid-cols-3 gap-2">
+                      <p className="font-medium leading-snug">{o.item.name} <span className="text-xs font-normal text-muted-foreground">· {o.loose ? 'kept loose' : `${fmtQty(o.packGrams, 'g')} each`}</span></p>
+                      {o.loose ? (
+                        <Field label="Kilos made" htmlFor={`batch-good-${o.id}`} className="mt-2 max-w-48">
+                          <NumberField id={`batch-good-${o.id}`} unit={o.item.unit} value={o.good} placeholder="0" onChange={(e) => setOut(o.id, { good: e.target.value })} />
+                        </Field>
+                      ) : <div className="mt-2 grid grid-cols-3 gap-2">
                         <Field label="Good" htmlFor={`batch-good-${o.id}`}>
                           <NumberField id={`batch-good-${o.id}`} step="1" value={o.good} placeholder="0" onChange={(e) => setOut(o.id, { good: e.target.value })} />
                         </Field>
@@ -1036,11 +1073,11 @@ export function BatchForm() {
                         <Field label="QC samples" htmlFor={`batch-smp-${o.id}`}>
                           <NumberField id={`batch-smp-${o.id}`} step="1" value={o.sample} placeholder="0" onChange={(e) => setOut(o.id, { sample: e.target.value })} />
                         </Field>
-                      </div>
+                      </div>}
                       {o.checks?.length > 0 && (
                         <fieldset className="mt-3 rounded-md bg-muted/50 p-3">
                           <legend className="sr-only">QC checks for {o.item.name}</legend>
-                          <p className="mb-2 text-xs font-medium text-muted-foreground">QC checks — must all be ticked before the good pouches can be posted</p>
+                          <p className="mb-2 text-xs font-medium text-muted-foreground">QC checks — must all be ticked before {o.loose ? 'it' : 'the good pouches'} can be posted</p>
                           <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
                             {o.checks.map((c, ci) => (
                               <label key={c.label} className="flex min-h-9 cursor-pointer items-center gap-2.5 text-sm">
@@ -1083,7 +1120,7 @@ export function BatchForm() {
                       <div className="min-w-0">
                         <p className="font-medium leading-snug">{o.item.name}</p>
                         <p className="mt-0.5 text-xs text-muted-foreground">
-                          {o.rejectedQty > 0 ? `${fmtQty(o.rejectedQty)} rejected (${o.rejectReason})` : 'none rejected'}
+                          {o.loose ? 'kept loose for other recipes' : o.rejectedQty > 0 ? `${fmtQty(o.rejectedQty)} rejected (${o.rejectReason})` : 'none rejected'}
                           {o.sampleQty > 0 ? ` · ${fmtQty(o.sampleQty)} kept by QC` : ''}
                           {o.pouchItem && o.pouchQty > 0 ? ` · ${fmtQty(o.pouchQty)} empty pouches used` : ''}
                         </p>
@@ -1097,7 +1134,7 @@ export function BatchForm() {
                       </div>
                       <p className="shrink-0 text-right font-semibold tabular-nums">
                         {fmtQty(o.goodQty, o.item.unit)}
-                        {o.unitCost !== undefined && o.unitCost > 0 && <span className="block text-xs font-normal text-muted-foreground">{fmtMoney(o.unitCost, { paise: true })} each</span>}
+                        {o.unitCost !== undefined && o.unitCost > 0 && <span className="block text-xs font-normal text-muted-foreground">{fmtMoney(o.unitCost, { paise: true })} {o.loose ? `a ${o.item.unit}` : 'each'}</span>}
                       </p>
                     </div>
                   </li>
@@ -1126,7 +1163,7 @@ export function BatchForm() {
               </dl>
               <p className="border-t px-4 py-3 text-xs text-muted-foreground sm:px-6">
                 {T.goodKg > 0
-                  ? 'The good pouches carry the whole cost of the batch, so a rejected pouch makes each good one cost more.'
+                  ? (fills ? 'The good pouches carry the whole cost of the batch, so a rejected pouch makes each good one cost more.' : 'The kilos that came out carry the whole cost of the batch, and pass it on to the recipes that use them.')
                   : 'This batch gave no good pouch, so its whole cost shows as wastage.'}
               </p>
             </CardContent>
@@ -1172,7 +1209,7 @@ export function BatchForm() {
         open={dialog === 'post'}
         onOpenChange={(v) => !v && setDialog('')}
         title={`Post batch ${doc.number}?`}
-        description={`${fmtQty(good)} good pouches (${fmtQty(live.goodKg, 'kg')}) go into the SFG store as batch ${doc.number}.${rejected ? ` ${fmtQty(rejected)} rejected go to wastage.` : ''}${sample ? ` ${fmtQty(sample)} go to QC.` : ''} What was used leaves the floor. A posted batch cannot be changed.`}
+        description={`${fills ? `${fmtQty(good)} good pouches (${fmtQty(r3(live.goodKg - looseKg), 'kg')}) go into the SFG store as batch ${doc.number}.` : ''}${looseKg > 0 ? `${fills ? ' ' : ''}${fmtQty(looseKg, 'kg')} goes into the RM store, for the recipes that use it.` : ''}${rejected ? ` ${fmtQty(rejected)} rejected go to wastage.` : ''}${sample ? ` ${fmtQty(sample)} go to QC.` : ''} What was used leaves the floor. A posted batch cannot be changed.`}
         confirmLabel="Post batch"
         variant="default"
         loading={busy === 'post'}
@@ -1204,7 +1241,7 @@ export function BatchForm() {
         open={dialog === 'reverse'}
         onOpenChange={(v) => !v && setDialog('')}
         title={`Reverse batch ${doc.number}?`}
-        description="The pouches leave the SFG store and the material goes back on the floor, as if the batch was never posted. It cannot be done once pouches have been packed or sent out."
+        description="What it made leaves the store and the material goes back, as if the batch was never posted. It cannot be done once any of it has been packed, used or sent out."
         label="Why"
         required
         confirmLabel="Reverse batch"

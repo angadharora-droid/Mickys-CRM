@@ -25,11 +25,11 @@ const sections = [
 ];
 
 const BLANK = {
-  goLiveDate: '', indentAbove: '', poAbove: '', rateTolerancePct: '', wastageAbove: '', sampleAbove: '', recountPct: '', makingCostPerKg: '', expiryWarnDays: '',
+  goLiveDate: '', indentAbove: '', poAbove: '', rateTolerancePct: '', wastageAbove: '', sampleAbove: '', recountPct: '', makingCostPerKg: '', expiryWarnDays: '', maxCookKg: '',
   dispatchLink: false, planFeedsDayEnd: false, shifts: '', lines: '', retorts: '',
 };
 /** The fields typed as numbers (the rest are a date, two lists and two switches). */
-const NUMBER_KEYS = ['indentAbove', 'poAbove', 'rateTolerancePct', 'wastageAbove', 'sampleAbove', 'recountPct', 'makingCostPerKg', 'expiryWarnDays'];
+const NUMBER_KEYS = ['indentAbove', 'poAbove', 'rateTolerancePct', 'wastageAbove', 'sampleAbove', 'recountPct', 'makingCostPerKg', 'expiryWarnDays', 'maxCookKg'];
 /** "Day, Night" as typed → ['Day', 'Night'], with blanks and repeats dropped. */
 const toList = (text) => {
   const names = String(text || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -47,6 +47,7 @@ const toForm = (pms) => ({
   recountPct: pms.approvals?.recountPct ?? 0,
   makingCostPerKg: pms.makingCostPerKg ?? 0,
   expiryWarnDays: pms.expiryWarnDays ?? 30,
+  maxCookKg: pms.maxCookKg ?? 0,
   dispatchLink: Boolean(pms.dispatchLink),
   planFeedsDayEnd: Boolean(pms.planFeedsDayEnd),
   shifts: (pms.shifts || []).join(', '),
@@ -54,7 +55,7 @@ const toForm = (pms) => ({
   retorts: (pms.retorts || []).join(', '),
 });
 
-const LIMITS = { rateTolerancePct: 100, recountPct: 100, expiryWarnDays: 730 };
+const LIMITS = { rateTolerancePct: 100, recountPct: 100, expiryWarnDays: 730, maxCookKg: 100000 };
 
 /**
  * The plant's own rules: what waits for management's approval, what a batch
@@ -130,6 +131,7 @@ export default function PlantSettings() {
         },
         makingCostPerKg: num(form.makingCostPerKg),
         expiryWarnDays: num(form.expiryWarnDays),
+        maxCookKg: num(form.maxCookKg),
         dispatchLink: Boolean(form.dispatchLink),
         planFeedsDayEnd: Boolean(form.planFeedsDayEnd),
         shifts: toList(form.shifts),
@@ -194,7 +196,7 @@ export default function PlantSettings() {
             <div className="grid gap-4 sm:grid-cols-2">
               <Field
                 label="Purchase order above" htmlFor="pms-poAbove" error={errors.poAbove}
-                hint={everyPo ? 'At 0, every purchase order waits for approval.' : 'Each purchase order worth more than this (before GST) waits for management. Up to it, it goes to the vendor straight away. Purchase indents need no approval.'}
+                hint={everyPo ? 'At 0, every purchase order waits for approval.' : 'Each purchase order worth more than this (before GST) waits for management. Up to it, it goes to the vendor straight away. Purchase indents always wait for management.'}
               >
                 <NumberField id="pms-poAbove" prefix="₹" value={form.poAbove} onChange={set('poAbove')} disabled={off} aria-invalid={Boolean(errors.poAbove)} />
               </Field>
@@ -304,20 +306,24 @@ export default function PlantSettings() {
       <Card className="mt-4">
         <CardHeader className="pb-3">
           <CardTitle id="plan" tabIndex={-1}>Monthly plan</CardTitle>
-          <CardDescription>
-            The Day End Report compares each day&rsquo;s production with a planned figure that is typed by hand today. Switch this on to have the approved monthly plan fill it in from its day targets.
-          </CardDescription>
+          <CardDescription>The plan is made in kilos: each product is cooked in one go, on the day it is planned for.</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          <Field
+            className="sm:max-w-sm" label="Most kilos of one product cooked in a day" htmlFor="pms-maxCookKg" error={errors.maxCookKg}
+            hint="0 = no limit: what the month needs of a product is cooked in one go, on one day. With a limit, the system puts bigger quantities on several days."
+          >
+            <NumberField id="pms-maxCookKg" unit="kg" value={form.maxCookKg} onChange={set('maxCookKg')} disabled={off} aria-invalid={Boolean(errors.maxCookKg)} />
+          </Field>
           <label htmlFor="pms-planFeedsDayEnd" className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg border border-input p-3 has-[:disabled]:cursor-not-allowed">
             <Checkbox
               id="pms-planFeedsDayEnd" className="mt-0.5 h-5 w-5" checked={form.planFeedsDayEnd} disabled={off}
               onCheckedChange={(v) => { setForm((f) => ({ ...f, planFeedsDayEnd: v === true })); setDirty(true); }}
             />
             <span className="text-sm">
-              <span className="font-medium">Write the plan&rsquo;s day targets as planned production on the Day End Report</span>
+              <span className="font-medium">Write the daily plan as planned production on the Day End Report</span>
               <span className="mt-0.5 block text-muted-foreground">
-                The figure is the pouches each day&rsquo;s batches should give, under the pouch item&rsquo;s Tally name — so fill that in on the SFG items first. A figure somebody types on the report is never overwritten.
+                The Day End Report compares each day&rsquo;s production with a planned figure, typed by hand today. With this on, the approved plan fills it in: the pouches each day&rsquo;s kilos should give, under the pouch item&rsquo;s Tally name — so fill that in on the SFG items first. A figure somebody types on the report is never overwritten.
               </span>
             </span>
           </label>

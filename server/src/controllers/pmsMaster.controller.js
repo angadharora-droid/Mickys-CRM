@@ -113,9 +113,12 @@ const listItems = asyncHandler(async (req, res) => {
 });
 
 // GET /api/pms/items/options?type=rm,pm&search=&stockAt=rm_store&limit=
-// The light list every item picker reads. `stockAt` adds what a place holds.
+// The light list every item picker reads. `stockAt` adds what a place holds;
+// "batch" is what a batch can draw: material on the floor and in the RM store,
+// pouches in the SFG store.
 const itemOptions = asyncHandler(async (req, res) => {
-  if (req.query.stockAt && !STOCK_LOCATIONS.includes(req.query.stockAt)) throw ApiError.badRequest('Unknown place for stockAt');
+  const forBatch = req.query.stockAt === 'batch';
+  if (req.query.stockAt && !forBatch && !STOCK_LOCATIONS.includes(req.query.stockAt)) throw ApiError.badRequest('Unknown place for stockAt');
   const filter = { isActive: true };
   const types = String(req.query.type || '').split(',').filter((t) => ITEM_TYPES.includes(t));
   if (types.length) filter.type = { $in: types };
@@ -135,8 +138,11 @@ const itemOptions = asyncHandler(async (req, res) => {
 
   let held = new Map();
   if (req.query.stockAt && items.length) {
-    const rows = await stock.balances({ items: items.map((i) => i._id), locations: [req.query.stockAt] });
-    for (const r of rows) held.set(r.item, round3((held.get(r.item) || 0) + r.qty));
+    const pouches = new Set(items.filter((i) => i.type === 'sfg').map((i) => String(i._id)));
+    const rows = await stock.balances({
+      items: items.map((i) => i._id), locations: forBatch ? ['floor', 'rm_store', 'sfg_store'] : [req.query.stockAt], skipExpired: forBatch,
+    });
+    for (const r of rows) if (!forBatch || pouches.has(r.item) === (r.location === 'sfg_store')) held.set(r.item, round3((held.get(r.item) || 0) + r.qty));
   }
   const showCost = canSeeCost(req.user);
   res.json({
@@ -501,7 +507,7 @@ const deleteVendorRate = asyncHandler(async (req, res) => {
 const BOM_REFS = [
   { path: 'product', select: 'code name unit isActive' },
   { path: 'ingredients.item', select: 'code name unit type avgCost packGrams' },
-  { path: 'outputs.item', select: 'code name unit packGrams pouchItem' },
+  { path: 'outputs.item', select: 'code name unit type packGrams pouchItem' },
   { path: 'createdBy', select: 'name' },
   { path: 'approvedBy', select: 'name' },
 ];
@@ -523,7 +529,9 @@ function bomFigures(bom, showCost) {
     goodKg,
     outputs: (bom.outputs || []).map((o) => ({
       item: o.item?._id,
-      pouches: o.item?.packGrams > 0 ? Math.floor((goodKg * 1000) / o.item.packGrams) : 0,
+      // Kept loose in kilos for other recipes, or filled into pouches.
+      loose: Boolean(o.item) && o.item.type !== 'sfg',
+      pouches: o.item?.type === 'sfg' && o.item.packGrams > 0 ? Math.floor((goodKg * 1000) / o.item.packGrams) : 0,
     })),
     ...(showCost
       ? { materialCost, costPerKg: goodKg > 0 ? round2(materialCost / goodKg) : 0 }
@@ -562,7 +570,40 @@ async function checkFgBomBody(body, rootId) {
   body.outputs = [];
 }
 
-/** SFG recipe: ingredients are raw or packing material; outputs are pouch sizes with a weight. */
+/**
+ * A recipe may use what another recipe makes (ginger garlic paste in a gravy),
+ * but never, directly or through others, what it makes itself. Walks the
+ * recipes in use from its ingredients down.
+ */
+async function assertNoRing(body, rootId) {
+  const own = new Set(body.outputs.map((o) => String(o.item)));
+  const others = await PmsBom.find({ status: 'active', kind: { $ne: 'fg' }, rootId: { $ne: rootId || null } }).select('name ingredients.item outputs.item').lean();
+  const makerOf = new Map();
+  for (const b of others) for (const o of b.outputs || []) if (!makerOf.has(String(o.item))) makerOf.set(String(o.item), b);
+  const seen = new Set();
+  const walk = (list, through) => {
+    for (const l of list || []) {
+      const id = String(l.item?._id || l.item);
+      if (own.has(id)) {
+        throw ApiError.badRequest(
+          through ? `"${through}" already uses what this recipe makes, so this recipe cannot use it` : 'A recipe cannot use what it makes itself'
+        );
+      }
+      const maker = makerOf.get(id);
+      if (!maker || seen.has(String(maker._id))) continue;
+      seen.add(String(maker._id));
+      walk(maker.ingredients, maker.name);
+    }
+  };
+  walk(body.ingredients, '');
+}
+
+/**
+ * SFG recipe. Ingredients are raw or packing material, or pouches of another
+ * SFG opened on the floor. It is filled into pouch sizes with a weight, or
+ * kept loose, in kilos, as a raw material other recipes use (user,
+ * 2026-12-19: raw material can be made here, e.g. ginger garlic paste).
+ */
 async function checkBomBody(body, rootId) {
   if (body.kind === 'fg') return checkFgBomBody(body, rootId);
   body.product = null;
@@ -571,17 +612,19 @@ async function checkBomBody(body, rootId) {
   if (new Set(ingredientIds).size !== ingredientIds.length) throw ApiError.badRequest('An ingredient is listed twice');
   if (new Set(outputIds).size !== outputIds.length) throw ApiError.badRequest('A pouch size is listed twice');
   const items = new Map(
-    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds] } }).select('name type packGrams')).map((i) => [String(i._id), i])
+    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds] } }).select('name type unit packGrams')).map((i) => [String(i._id), i])
   );
   for (const id of ingredientIds) {
     const item = items.get(id);
-    if (!item || !['rm', 'pm'].includes(item.type)) throw ApiError.badRequest('Ingredients must be raw or packing material items');
+    if (!item || !['rm', 'pm', 'sfg'].includes(item.type)) throw ApiError.badRequest('An ingredient is raw or packing material, or an SFG made here');
   }
   for (const id of outputIds) {
     const item = items.get(id);
-    if (!item || item.type !== 'sfg') throw ApiError.badRequest('A recipe is filled into SFG (loose pouch) items');
-    if (!(item.packGrams > 0)) throw ApiError.badRequest(`Set the pouch weight on "${item.name}" first (Items)`);
+    if (!item || !['sfg', 'rm'].includes(item.type)) throw ApiError.badRequest('A recipe is filled into SFG pouches, or kept loose as a raw material other recipes use');
+    if (item.type === 'sfg' && !(item.packGrams > 0)) throw ApiError.badRequest(`Set the pouch weight on "${item.name}" first (Items)`);
+    if (item.type === 'rm' && item.unit !== 'kg') throw ApiError.badRequest(`"${item.name}" is kept in ${item.unit} — only a raw material in kg can be made here`);
   }
+  await assertNoRing(body, rootId);
   // Batch numbers are prefix + running number, so two recipes cannot share one.
   const clash = await PmsBom.findOne({ kind: { $ne: 'fg' }, batchPrefix: body.batchPrefix, rootId: { $ne: rootId || null } }).select('name');
   if (clash) throw ApiError.conflict(`Batch prefix ${body.batchPrefix} is already used by "${clash.name}"`);
@@ -643,9 +686,12 @@ const getBom = asyncHandler(async (req, res) => {
     .select('version status approvedAt createdAt')
     .lean();
   const showCost = canSeeCost(req.user);
+  // Ingredients another recipe in use makes, so the page can say so.
+  const makers = await PmsBom.find({ status: 'active', kind: { $ne: 'fg' }, 'outputs.item': { $in: bom.ingredients.map((l) => l.item?._id).filter(Boolean) } }).select('outputs.item').lean();
+  const madeHere = [...new Set(makers.flatMap((b) => b.outputs.map((o) => String(o.item))))];
   res.json({
     success: true,
-    data: { ...shapeBom(bom, showCost), versions },
+    data: { ...shapeBom(bom, showCost), versions, madeHere },
     meta: {
       canEdit: hasDesk(req.user, 'production', 'planning', 'management'),
       canApprove: hasDesk(req.user, 'management'),
@@ -707,6 +753,8 @@ const approveBom = asyncHandler(async (req, res) => {
   const bom = await PmsBom.findById(req.params.id);
   if (!bom) throw ApiError.notFound('Recipe not found');
   if (!['draft', 'pending'].includes(bom.status)) throw ApiError.badRequest('This version is not waiting for approval');
+  // Another recipe may have been approved since this one was written.
+  if (bom.kind !== 'fg') await assertNoRing(bom, bom.rootId);
   await PmsBom.updateMany({ rootId: bom.rootId, status: 'active' }, { $set: { status: 'archived' } });
   bom.status = 'active';
   bom.approvedBy = req.user._id;

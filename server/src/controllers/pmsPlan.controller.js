@@ -9,7 +9,8 @@ const Setting = require('../models/Setting');
 const { logActivity } = require('../services/activity.service');
 const stock = require('../services/pmsStock.service');
 const planner = require('../services/pmsPlan.service');
-const { hasDesk, canSeeCost, round3, dayToDate } = require('../config/pms');
+const { istDateLabel } = require('../utils/istDate');
+const { hasDesk, canSeeCost, round3, dayToDate, isDayKey } = require('../config/pms');
 
 /**
  * The monthly plan: planning prepares it around the 25th, management
@@ -18,7 +19,7 @@ const { hasDesk, canSeeCost, round3, dayToDate } = require('../config/pms');
  */
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const batchWord = (n) => `${n} ${n === 1 ? 'batch' : 'batches'}`;
+const kgText = (n) => `${round3(n).toLocaleString('en-IN')} kg`;
 
 const PLAN_REFS = [
   { path: 'products.item', select: 'code name unit type' },
@@ -77,7 +78,7 @@ const livePlanFor = (month) => PmsPlan.findOne({ month, status: { $ne: 'cancelle
 
 // GET /api/pms/plans
 const listPlans = asyncHandler(async (req, res) => {
-  const docs = await PmsPlan.find({}).sort({ month: -1, createdAt: -1 }).limit(60).populate(PLAN_REFS);
+  const docs = (await PmsPlan.find({}).sort({ month: -1, createdAt: -1 }).limit(60).populate(PLAN_REFS)).map(planner.inKilos);
   const now = planner.currentMonth();
   // The months a plan can be started for: this one and the three after it.
   const months = [];
@@ -103,7 +104,7 @@ const listPlans = asyncHandler(async (req, res) => {
 async function loadPlan(id) {
   const doc = await PmsPlan.findById(id);
   if (!doc) throw ApiError.notFound('Plan not found');
-  return doc;
+  return planner.inKilos(doc);
 }
 
 async function respond(res, doc, user, message, status = 200) {
@@ -113,7 +114,9 @@ async function respond(res, doc, user, message, status = 200) {
     success: true,
     message,
     data: { ...presentPlan(doc, user), progress: live, calendar: planner.daysOf(doc.month).map((d) => ({ date: d, off: planner.isSunday(d) })) },
-    meta: { ...planMeta(user), today: planner.today(), feedsDayEnd: Boolean(setting.pms.planFeedsDayEnd) },
+    meta: {
+      ...planMeta(user), today: planner.today(), feedsDayEnd: Boolean(setting.pms.planFeedsDayEnd), maxCookKg: setting.pms.maxCookKg || 0,
+    },
   });
 }
 
@@ -163,8 +166,7 @@ const submitPlan = asyncHandler(async (req, res) => {
   if (doc.status !== 'draft') throw ApiError.badRequest('This plan has already been sent');
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
-  const toPack = doc.products.some((p) => p.type === 'fg' && p.toMake > 0);
-  if (!doc.totals.batches && !toPack) {
+  if (!(doc.totals.kg > 0)) {
     await doc.save();
     throw ApiError.badRequest('There is nothing to make on this plan — enter the demand first');
   }
@@ -175,7 +177,7 @@ const submitPlan = asyncHandler(async (req, res) => {
   await doc.save();
   await logActivity({
     userId: req.user._id, action: 'PMS_PLAN_SUBMITTED', entity: 'PmsPlan', entityId: doc._id,
-    details: `Sent ${doc.number} (${planner.monthLabel(doc.month)}) for approval — ${batchWord(doc.totals.batches)}`, ip: req.ip,
+    details: `Sent ${doc.number} (${planner.monthLabel(doc.month)}) for approval — ${kgText(doc.totals.kg)} to cook`, ip: req.ip,
   });
   await respond(res, doc, req.user, `${doc.number} sent to management`);
 });
@@ -268,46 +270,82 @@ const cancelPlan = asyncHandler(async (req, res) => {
   await respond(res, doc, req.user, indent ? `${doc.number} cancelled — ${indent} is still open with purchase, close it there if it should not be bought` : `${doc.number} cancelled`);
 });
 
-// PUT /api/pms/plans/:id/days — move the batches around the month. Allowed on
-// an approved plan too: the month's quantities are fixed, the days are not.
-const saveDays = asyncHandler(async (req, res) => {
-  const doc = await loadPlan(req.params.id);
+/** The days can be moved while the planner works on the plan, and once it is approved. */
+function assertDaysOpen(doc) {
   if (!['draft', 'approved'].includes(doc.status)) {
     throw ApiError.badRequest(doc.status === 'pending' ? 'This plan is with management — the day targets can be moved once it is back' : 'This plan is closed');
   }
-  if (req.body.auto) {
-    doc.daysSet = false;
-    planner.placeDays(doc);
-  } else {
-    const inMonth = new Set(planner.daysOf(doc.month));
-    const recipes = new Map(doc.recipes.map((r) => [String(r.bomRoot), r]));
-    const cells = new Map();
-    for (const d of req.body.days || []) {
-      if (!inMonth.has(d.date)) throw ApiError.badRequest(`${d.date} is not in ${planner.monthLabel(doc.month)}`);
-      if (!recipes.has(d.bom)) throw ApiError.badRequest('A recipe on the day targets is not on this plan');
-      if (d.batches > 0) cells.set(`${d.date}|${d.bom}`, { date: d.date, bomRoot: d.bom, batches: Math.round(d.batches) });
-    }
-    doc.days = [...cells.values()].sort((a, b) => a.date.localeCompare(b.date));
-    doc.daysSet = true;
-  }
-  const fed = doc.status === 'approved' ? await planner.feedDayEnd(doc, req.user) : null;
+}
+
+// POST /api/pms/plans/:id/spread — the kilos spread over the working days
+// again, in place of the days set by hand. Allowed on an approved plan too: the
+// month's quantities are fixed, the days are not.
+const spreadPlan = asyncHandler(async (req, res) => {
+  const doc = await loadPlan(req.params.id);
+  assertDaysOpen(doc);
+  if (doc.month < planner.currentMonth()) throw ApiError.badRequest(`${planner.monthLabel(doc.month)} is over`);
+  await planner.spreadDays(doc);
+  if (doc.status === 'approved') await planner.feedDayEnd(doc, req.user);
   await doc.save();
   // The day targets of an approved plan are what the floor works to: a change is recorded.
   if (doc.status === 'approved') {
     await logActivity({
       userId: req.user._id, action: 'PMS_PLAN_DAYS_MOVED', entity: 'PmsPlan', entityId: doc._id,
-      details: `${req.body.auto ? 'Spread the batches evenly' : 'Moved the day targets'} on approved ${doc.number} (${planner.monthLabel(doc.month)})`, ip: req.ip,
+      details: `Spread the days again on approved ${doc.number} (${planner.monthLabel(doc.month)})`, ip: req.ip,
+    });
+  }
+  await respond(res, doc, req.user, 'Spread over the working days of the month');
+});
+
+// PUT /api/pms/plans/:id/days/:date — everything cooked on one day (user,
+// 2026-12-19: a daily plan). Only that day changes; the others stay.
+const saveDay = asyncHandler(async (req, res) => {
+  const { date } = req.params;
+  const doc = await loadPlan(req.params.id);
+  assertDaysOpen(doc);
+  if (!planner.daysOf(doc.month).includes(date)) throw ApiError.badRequest(`That day is not in ${planner.monthLabel(doc.month)}`);
+  if (date < planner.today()) throw ApiError.badRequest('That day is over — what it did not make is on today’s list already');
+  const recipes = new Map(doc.recipes.map((r) => [String(r.bomRoot), r]));
+  const rows = new Map();
+  for (const r of req.body.rows) {
+    if (!recipes.has(r.bom)) throw ApiError.badRequest('A product on this day is not on the plan');
+    if (rows.has(r.bom)) throw ApiError.badRequest(`${recipes.get(r.bom).name} is on this day twice — put the kilos on one line`);
+    if (r.kg > 0) rows.set(r.bom, { date, bomRoot: r.bom, kg: round3(r.kg) });
+  }
+  const before = doc.days.filter((d) => d.date === date).reduce((s, d) => s + d.kg, 0);
+  doc.days = [...doc.days.filter((d) => d.date !== date), ...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
+  doc.daysSet = true;
+  if (doc.status === 'approved') await planner.feedDayEnd(doc, req.user);
+  await doc.save();
+  const total = [...rows.values()].reduce((s, r) => s + r.kg, 0);
+  if (doc.status === 'approved') {
+    await logActivity({
+      userId: req.user._id, action: 'PMS_PLAN_DAYS_MOVED', entity: 'PmsPlan', entityId: doc._id,
+      details: `Changed ${istDateLabel(dayToDate(date))} on approved ${doc.number} — ${kgText(total)}, was ${kgText(before)}`, ip: req.ip,
     });
   }
   await respond(
     res, doc, req.user,
-    req.body.auto ? 'Batches spread evenly over the working days' : `Day targets saved${fed?.kept ? ` — ${plural(fed.kept, 'figure')} typed on the Day End Report left as typed` : ''}`
+    rows.size ? `${istDateLabel(dayToDate(date))} saved — ${plural(rows.size, 'product')}, ${kgText(total)}` : `Nothing is planned for ${istDateLabel(dayToDate(date))} now`
   );
 });
 
+// GET /api/pms/plans/:id/material?from=&to= — what a day, or a week, of the
+// plan takes out of the stores, and whether it will be there.
+const planMaterial = asyncHandler(async (req, res) => {
+  const doc = planner.inKilos(await PmsPlan.findById(req.params.id).lean());
+  if (!doc) throw ApiError.notFound('Plan not found');
+  const days = planner.daysOf(doc.month);
+  const from = isDayKey(req.query.from) && req.query.from > days[0] ? req.query.from : days[0];
+  const last = days[days.length - 1];
+  const to = isDayKey(req.query.to) && req.query.to < last ? req.query.to : last;
+  if (to < from) throw ApiError.badRequest('The last day is before the first day');
+  res.json({ success: true, data: await planner.materialFor(doc, from, to), meta: { from, to, today: planner.today() } });
+});
+
 // GET /api/pms/plans/today — what the approved plan asks of the floor today.
-// The floor starts its batches from this list: what is planned for today,
-// what is left over from earlier days of the month, and what is on the go.
+// The floor starts its batches from this list, in kilos: what is planned for
+// today, what is left over from earlier days of the month, and what is on the go.
 const todayTargets = asyncHandler(async (req, res) => {
   const board = await planner.dayBoard();
   if (!board.plan) return res.json({ success: true, data: null, meta: { date: board.date, canStartUnplanned: hasDesk(req.user, 'planning', 'management') } });
@@ -329,4 +367,6 @@ const todayTargets = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { listPlans, getPlan, startPlan, savePlan, submitPlan, approvePlan, returnPlan, cancelPlan, saveDays, todayTargets };
+module.exports = {
+  listPlans, getPlan, startPlan, savePlan, submitPlan, approvePlan, returnPlan, cancelPlan, spreadPlan, saveDay, planMaterial, todayTargets,
+};

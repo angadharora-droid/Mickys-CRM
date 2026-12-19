@@ -15,17 +15,26 @@ const dayClose = require('../services/pmsDayClose.service');
 const planner = require('../services/pmsPlan.service');
 const floor = require('../services/pmsFloor.service');
 const dayReport = require('./pmsDayReport.controller');
-const { hasDesk, canSeeCost, round2, round3, dayToDate, qcResult } = require('../config/pms');
+const { hasDesk, canSeeCost, round2, round3, dayToDate, qcResult, isLooseBatch } = require('../config/pms');
 
 /**
  * Making the product: the production batch (cook + fill into pouches) and the
  * packing entry (pouches into boxes). Both take what they use off the floor
  * and put what they make into a store under the batch number.
+ *
+ * A batch is any number of kilos: 600 kg of a product is one batch, its
+ * material worked out from the recipe (user, 2026-12-19).
+ *
+ * What a batch uses can be made here as well. Material cooked loose for other
+ * recipes (ginger garlic paste, an RM item) goes into the RM store in kilos
+ * and is asked for like any other. Pouches of another SFG are opened on the
+ * floor: they are drawn from the SFG store when the batch is posted.
  */
 
 const DAY = 86400000;
 const EPS = 0.0005;
-const USABLE = ['rm', 'pm'];
+// Raw and packing material, and pouches of another SFG used as an ingredient.
+const USABLE = ['rm', 'pm', 'sfg'];
 const idOf = (v) => String(v?._id || v);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const sum = (list, fn) => list.reduce((s, x) => s + (Number(fn(x)) || 0), 0);
@@ -56,7 +65,7 @@ async function nextRetortCycle(day) {
 
 const BATCH_REFS = [
   { path: 'uses.item', select: 'code name unit type' },
-  { path: 'outputs.item', select: 'code name unit packGrams shelfLifeDays qcChecklist' },
+  { path: 'outputs.item', select: 'code name unit type packGrams shelfLifeDays qcChecklist' },
   { path: 'outputs.pouchItem', select: 'code name unit' },
   { path: 'createdBy', select: 'name' },
   { path: 'postedBy', select: 'name' },
@@ -148,7 +157,7 @@ const listBatches = asyncHandler(async (req, res) => {
         _id: d._id, number: d.number, bomName: d.bomName, date: d.date, status: d.status, plannedKg: d.plannedKg,
         shift: d.shift || '', line: d.line || '', retort: d.retort || '', approval: d.status === 'posted' ? d.approval?.status || '' : '',
         reportDone: d.status === 'posted' ? Boolean(d.report?.at) : undefined,
-        outputs: d.outputs.filter((x) => x.item && filledOf(x) > 0).map((x) => ({ name: x.item.name, unit: x.item.unit, goodQty: x.goodQty, rejectedQty: x.rejectedQty })),
+        outputs: d.outputs.filter((x) => x.item && filledOf(x) > 0).map((x) => ({ name: x.item.name, unit: x.item.unit, loose: Boolean(x.loose), goodQty: x.goodQty, rejectedQty: x.rejectedQty })),
         goodKg: w.goodKg, yieldPct: w.yieldPct, expectedYieldPct: w.expectedYieldPct,
         totalCost: showCost ? d.totals?.totalCost : undefined,
         costPerKg: showCost ? d.totals?.costPerKg : undefined,
@@ -163,9 +172,11 @@ const listBatches = asyncHandler(async (req, res) => {
 const batchRecipes = asyncHandler(async (req, res) => {
   // Batches are cooked from SFG recipes only; an FG recipe is how a box is packed.
   const boms = await PmsBom.find({ status: 'active', kind: { $ne: 'fg' } }).sort({ name: 1 })
-    .populate('ingredients.item', 'name unit type').populate('outputs.item', 'name unit packGrams').lean();
+    .populate('ingredients.item', 'name unit type packGrams').populate('outputs.item', 'name unit type packGrams').lean();
   const setting = await Setting.getGlobal();
   const held = await stockOf([...new Set(boms.flatMap((b) => b.ingredients.filter((i) => i.item).map((i) => String(i.item._id))))]);
+  // Material a recipe cooks here is made when it runs short, not bought.
+  const madeHere = new Set(boms.flatMap((b) => b.outputs.filter((o) => o.item).map((o) => String(o.item._id))));
   res.json({
     success: true,
     data: boms.map((b) => ({
@@ -174,10 +185,12 @@ const batchRecipes = asyncHandler(async (req, res) => {
       // The number a batch started today will most likely get.
       nextNumber: dayBatchNo(b.batchPrefix, planner.today()),
       ingredients: b.ingredients.filter((i) => i.item).map((i) => ({
-        item: i.item._id, name: i.item.name, unit: i.item.unit, type: i.item.type, qty: i.qty,
-        inStore: held.rm_store[String(i.item._id)] || 0, onFloor: held.floor[String(i.item._id)] || 0,
+        item: i.item._id, name: i.item.name, unit: i.item.unit, type: i.item.type, packGrams: i.item.packGrams || 0, qty: i.qty,
+        inStore: held[i.item.type === 'sfg' ? 'sfg_store' : 'rm_store'][String(i.item._id)] || 0,
+        onFloor: i.item.type === 'sfg' ? 0 : held.floor[String(i.item._id)] || 0,
+        madeHere: madeHere.has(String(i.item._id)),
       })),
-      outputs: b.outputs.filter((x) => x.item).map((x) => ({ item: x.item._id, name: x.item.name, packGrams: x.item.packGrams })),
+      outputs: b.outputs.filter((x) => x.item).map((x) => ({ item: x.item._id, name: x.item.name, loose: x.item.type !== 'sfg', packGrams: x.item.packGrams })),
     })),
     meta: { ...prodMeta(req.user), ...shiftsAndLines(setting), nextCycle: await nextRetortCycle(planner.today()) },
   });
@@ -191,12 +204,16 @@ async function inStock(itemIds) {
   return out;
 }
 
-/** What the RM store and the floor hold of each item: { rm_store: {id: qty}, floor: {id: qty} }. */
+/**
+ * What the RM store, the floor and the SFG store hold of each item, as
+ * { rm_store: {id: qty}, floor: {id: qty}, sfg_store: {id: qty} }. Pouches on
+ * the floor are rejects and QC's, never an ingredient.
+ */
 async function stockOf(itemIds) {
-  const out = { rm_store: {}, floor: {} };
+  const out = { rm_store: {}, floor: {}, sfg_store: {} };
   if (!itemIds.length) return out;
   // Expired batches cannot be used, so they are not counted as there.
-  for (const b of await stock.balances({ items: itemIds, locations: ['rm_store', 'floor'], skipExpired: true })) {
+  for (const b of await stock.balances({ items: itemIds, locations: ['rm_store', 'floor', 'sfg_store'], skipExpired: true })) {
     out[b.location][b.item] = round3((out[b.location][b.item] || 0) + b.qty);
   }
   return out;
@@ -209,7 +226,13 @@ const getBatch = asyncHandler(async (req, res) => {
   const ids = [...doc.uses.map((u) => idOf(u.item)), ...doc.outputs.filter((o) => o.pouchItem).map((o) => idOf(o.pouchItem))];
   // A draft shows what is on the floor and in the RM store: what it uses comes
   // off the floor first, the rest straight from the store.
-  const held = ['draft', 'requested'].includes(doc.status) ? await stockOf([...new Set(ids)]) : { floor: {}, rm_store: {} };
+  const held = ['draft', 'requested'].includes(doc.status) ? await stockOf([...new Set(ids)]) : { floor: {}, rm_store: {}, sfg_store: {} };
+  // Pouches used as an ingredient come from the SFG store alone.
+  for (const u of doc.uses) {
+    if (u.item?.type !== 'sfg') continue;
+    held.floor[idOf(u.item)] = 0;
+    held.rm_store[idOf(u.item)] = held.sfg_store[idOf(u.item)] || 0;
+  }
   const setting = await Setting.getGlobal();
   // Names typed before (machines, operators), offered on the batch report.
   const hints = doc.status === 'posted' ? await dayReport.suggestions() : null;
@@ -221,23 +244,29 @@ const getBatch = asyncHandler(async (req, res) => {
 });
 
 /**
- * The floor starts only what the plan asks for: today's batches and those
- * left over from earlier days. Anything else is the production head's call.
+ * The floor starts only what the plan asks for: today's kilos and what
+ * earlier days left over. Anything else is the production head's call.
  */
-async function assertPlanned(user, bom, date) {
+async function assertPlanned(user, bom, date, kg) {
   if (isHead(user)) return;
   const today = planner.today();
   if (date !== today) throw ApiError.badRequest('A batch is started on the day it is made — today');
   const board = await planner.dayBoard(today);
   const target = board.targets.find((t) => String(t.bomRoot) === String(bom.rootId));
-  if (!target || !(target.left > 0)) {
+  if (!target || !(target.leftKg > 0)) {
     throw ApiError.badRequest(
       target
-        ? `Every planned batch of ${bom.name} is already started. Ask the production head if one more is needed.`
+        ? `Everything planned of ${bom.name} is already started. Ask the production head if more is needed.`
         : `${bom.name} is not on the plan for today. Ask the production head to start it.`
     );
   }
+  if (kg > target.leftKg + EPS) {
+    throw ApiError.badRequest(`Only ${target.leftKg} kg of ${bom.name} is left to start today, not ${kg} kg. Ask the production head to plan more.`);
+  }
 }
+
+/** Pouches are opened whole: what a recipe takes of one is rounded up. */
+const usedQty = (item, qty) => (item?.type === 'sfg' ? Math.ceil(round3(qty) - EPS) : round3(qty));
 
 // POST /api/pms/batches — start a batch. It gets its number now, because the
 // number goes on the pouches, and what production says it is using of each
@@ -252,13 +281,15 @@ const startBatch = asyncHandler(async (req, res) => {
   if (bom.kind === 'fg') throw ApiError.badRequest(`${bom.name} is an FG recipe — boxes are used on the packing screen, not cooked as a batch`);
   if (bom.status !== 'active') throw ApiError.badRequest(`${bom.name} is not an approved recipe — a batch is made only from one`);
   await dayClose.assertDayOpen(req.body.date);
-  const sfg = new Map((await PmsItem.find({ _id: { $in: bom.outputs.map((o) => o.item) } })).map((i) => [String(i._id), i]));
+  const makes = new Map((await PmsItem.find({ _id: { $in: bom.outputs.map((o) => o.item) } })).map((i) => [String(i._id), i]));
   const plannedKg = round3(req.body.plannedKg || bom.batchSizeKg);
   const scale = bom.batchSizeKg > 0 ? plannedKg / bom.batchSizeKg : 1;
 
-  // The retort is picked as the batch starts (user, 2026-12-15).
-  const retorts = (await Setting.getGlobal()).pms.retorts || [];
-  let retort = String(req.body.retort || '').trim();
+  // The retort is picked as the batch starts (user, 2026-12-15). Material kept
+  // loose for other recipes is not filled, so it goes into none.
+  const fills = [...makes.values()].some((i) => i.type === 'sfg');
+  const retorts = fills ? (await Setting.getGlobal()).pms.retorts || [] : [];
+  let retort = fills ? String(req.body.retort || '').trim() : '';
   if (!retort && retorts.length === 1) [retort] = retorts;
   if (retorts.length && !retort) throw ApiError.badRequest('Choose the retort this batch goes into');
   if (retort && retorts.length && !retorts.some((r) => r.toLowerCase() === retort.toLowerCase())) {
@@ -267,36 +298,37 @@ const startBatch = asyncHandler(async (req, res) => {
   retort = retorts.find((r) => r.toLowerCase() === retort.toLowerCase()) || retort;
 
   // What is being used of each recipe line; a line left out is the recipe's quantity.
-  const recipe = bom.ingredients.map((i) => ({ item: String(i.item), plannedQty: round3(i.qty * scale) }));
+  const items = new Map((await PmsItem.find({ _id: { $in: bom.ingredients.map((i) => i.item) } }).select('name type unit avgCost')).map((i) => [String(i._id), i]));
+  const recipe = bom.ingredients.map((i) => ({ item: String(i.item), plannedQty: usedQty(items.get(String(i.item)), i.qty * scale) }));
   const given = new Map();
   for (const u of req.body.uses || []) {
     if (!recipe.some((r) => r.item === String(u.item))) {
       throw ApiError.badRequest("Only the recipe's material is taken when a batch starts — add anything else on the batch form");
     }
-    given.set(String(u.item), round3(u.qty));
+    given.set(String(u.item), usedQty(items.get(String(u.item)), u.qty));
   }
   const uses = recipe.map((r) => ({ item: r.item, plannedQty: r.plannedQty, qty: given.has(r.item) ? given.get(r.item) : r.plannedQty }));
-  const items = new Map((await PmsItem.find({ _id: { $in: uses.map((u) => u.item) } }).select('name type unit avgCost')).map((i) => [String(i._id), i]));
 
   // One queue for the plan check, the number and the stock: two taps at once
-  // would both see a planned batch left, pick the same number or the same stock.
+  // would both see the planned kilos left, pick the same number or the same stock.
   const { doc, slip } = await stock.postOnce(stock.submitKey(req, 'batch'), async () => {
-    await assertPlanned(req.user, bom, req.body.date);
+    await assertPlanned(req.user, bom, req.body.date, plannedKg);
     const batch = new PmsBatch({
       number: await nextBatchNumber(bom.batchPrefix, req.body.date),
       bom: bom._id, bomRoot: bom.rootId, bomName: bom.name, bomVersion: bom.version,
       date: dayToDate(req.body.date),
       shift: req.body.shift || '',
       retort,
-      retortCycle: String(req.body.retortCycle || '').trim(),
+      retortCycle: fills ? String(req.body.retortCycle || '').trim() : '',
       line: req.body.line || '',
       plannedKg,
       expectedWastagePct: bom.expectedWastagePct,
       // The batch form starts from these numbers; the floor corrects what differed.
       uses,
-      outputs: bom.outputs.filter((o) => sfg.has(String(o.item))).map((o) => {
-        const item = sfg.get(String(o.item));
-        return { item: item._id, packGrams: item.packGrams, pouchItem: item.pouchItem };
+      outputs: bom.outputs.filter((o) => makes.has(String(o.item))).map((o) => {
+        const item = makes.get(String(o.item));
+        // Loose material is counted in kilos: a "pouch" of 1000 g, with nothing to fill.
+        return item.type === 'sfg' ? { item: item._id, packGrams: item.packGrams, pouchItem: item.pouchItem } : { item: item._id, loose: true, packGrams: 1000 };
       }),
       createdBy: req.user._id,
     });
@@ -310,11 +342,21 @@ const startBatch = asyncHandler(async (req, res) => {
       if (!(u.qty > 0)) continue;
       const item = items.get(u.item);
       if (!item) throw ApiError.badRequest('An item of this recipe no longer exists');
+      // Pouches used as an ingredient are not asked of the RM store: they
+      // leave the SFG store when the batch is posted.
+      if (item.type === 'sfg') {
+        const there = held.sfg_store[u.item] || 0;
+        if (there + EPS < u.qty) {
+          throw ApiError.badRequest(`Not enough ${item.name}: ${there} ${item.unit} in the SFG store, ${u.qty} ${item.unit} needed — make it first, or enter less`);
+        }
+        continue;
+      }
       const inStore = held.rm_store[u.item] || 0;
       const onFloor = held.floor[u.item] || 0;
       if (inStore + onFloor + EPS < u.qty) {
+        const madeHere = await PmsBom.exists({ status: 'active', 'outputs.item': item._id });
         throw ApiError.badRequest(
-          `Not enough ${item.name}: ${inStore} ${item.unit} in the RM store${onFloor > 0 ? ` and ${onFloor} ${item.unit} on the floor` : ''}, ${u.qty} ${item.unit} needed — ask purchase for it, or enter less`
+          `Not enough ${item.name}: ${inStore} ${item.unit} in the RM store${onFloor > 0 ? ` and ${onFloor} ${item.unit} on the floor` : ''}, ${u.qty} ${item.unit} needed — ${madeHere ? 'make it first' : 'ask purchase for it'}, or enter less`
         );
       }
       const qty = round3(Math.min(u.qty, inStore));
@@ -370,7 +412,10 @@ const materialRequests = asyncHandler(async (req, res) => {
       .map((d) => [String(d._id), d])
   );
   const ids = [...new Set([...indents.values()].flatMap((d) => d.lines.filter((l) => l.item).map((l) => String(l.item._id))))];
-  const held = await stockOf(ids);
+  const used = new Map(
+    (await PmsItem.find({ _id: { $in: batches.flatMap((b) => b.uses.map((u) => u.item)) }, type: 'sfg' }).select('code name unit').lean()).map((i) => [String(i._id), i])
+  );
+  const held = await stockOf([...ids, ...used.keys()]);
   res.json({
     success: true,
     data: batches.map((b) => {
@@ -383,6 +428,10 @@ const materialRequests = asyncHandler(async (req, res) => {
           const inStore = held.rm_store[String(l.item._id)] || 0;
           return { item: l.item, qty: l.qty, inStore, short: inStore + EPS < l.qty };
         }),
+        // Pouches it opens: nothing to give here, they leave the SFG store when the batch is posted.
+        pouches: b.uses.filter((u) => used.has(String(u.item)) && u.qty > 0).map((u) => ({
+          item: used.get(String(u.item)), qty: u.qty, inStore: held.sfg_store[String(u.item)] || 0,
+        })),
       };
     }),
     meta: { canGive: hasDesk(req.user, 'stores', 'management') },
@@ -454,14 +503,17 @@ async function applyBatchForm(batch, body) {
   const bom = await PmsBom.findById(batch.bom);
   const plannedKg = round3(body.plannedKg);
   const scale = bom?.batchSizeKg > 0 ? plannedKg / bom.batchSizeKg : 1;
-  const recipe = new Map((bom?.ingredients || []).map((i) => [String(i.item), round3(i.qty * scale)]));
-
-  const items = new Map((await PmsItem.find({ _id: { $in: body.uses.map((u) => u.item) } }).select('name type unit')).map((i) => [String(i._id), i]));
+  const ingredients = bom?.ingredients || [];
+  const items = new Map(
+    (await PmsItem.find({ _id: { $in: [...body.uses.map((u) => u.item), ...ingredients.map((i) => i.item)] } }).select('name type unit')).map((i) => [String(i._id), i])
+  );
+  const recipe = new Map(ingredients.map((i) => [String(i.item), usedQty(items.get(String(i.item)), i.qty * scale)]));
   const typed = new Map();
   for (const u of body.uses) {
     const item = items.get(u.item);
     if (!item) throw ApiError.badRequest('An item on this batch no longer exists');
-    if (!USABLE.includes(item.type)) throw ApiError.badRequest(`${item.name} is not raw or packing material`);
+    if (!USABLE.includes(item.type)) throw ApiError.badRequest(`${item.name} is not something a batch can use`);
+    if (batch.outputs.some((o) => String(o.item) === u.item)) throw ApiError.badRequest(`${item.name} is what this batch makes — it cannot use it as well`);
     if (typed.has(u.item)) throw ApiError.badRequest(`${item.name} is on this batch twice — add the quantities into one line`);
     typed.set(u.item, round3(u.qty));
   }
@@ -475,6 +527,12 @@ async function applyBatchForm(batch, body) {
     const t = sent.get(String(o.item));
     if (!t) continue;
     o.goodQty = round3(t.goodQty || 0);
+    if (o.loose) {
+      // Kept loose, in kilos: what came out is all there is to enter.
+      Object.assign(o, { rejectedQty: 0, rejectReason: '', sampleQty: 0, pouchQty: 0 });
+      if (Array.isArray(t.checks)) o.checks = t.checks.map((c) => ({ label: c.label, ok: Boolean(c.ok) }));
+      continue;
+    }
     o.rejectedQty = round3(t.rejectedQty || 0);
     o.rejectReason = o.rejectedQty > 0 ? String(t.rejectReason || '').trim() : '';
     o.sampleQty = round3(t.sampleQty || 0);
@@ -518,21 +576,23 @@ const postBatch = asyncHandler(async (req, res) => {
     assertDraft(doc);
     await applyBatchForm(doc, req.body);
 
-    const sfg = new Map((await PmsItem.find({ _id: { $in: doc.outputs.map((o) => o.item) } })).map((i) => [String(i._id), i]));
+    const makes = new Map((await PmsItem.find({ _id: { $in: doc.outputs.map((o) => o.item) } })).map((i) => [String(i._id), i]));
     const made = doc.outputs.filter((o) => filledOf(o) > 0);
     if (!made.length) {
-      throw ApiError.badRequest('Enter how many pouches were filled. If the whole batch was lost before filling, cancel it and raise a wastage note for the material');
+      throw ApiError.badRequest(`${isLooseBatch(doc) ? 'Enter how many kilos came out' : 'Enter how many pouches were filled'}. If the whole batch was lost before filling, cancel it and raise a wastage note for the material`);
     }
     for (const o of made) {
-      const item = sfg.get(String(o.item));
-      if (!item) throw ApiError.badRequest('A pouch size on this batch no longer exists');
-      if (!(item.packGrams > 0)) throw ApiError.badRequest(`${item.name} has no pouch weight — set it in the item list first`);
-      o.packGrams = item.packGrams;
+      const item = makes.get(String(o.item));
+      if (!item) throw ApiError.badRequest('An item this batch makes no longer exists');
+      if (!o.loose) {
+        if (!(item.packGrams > 0)) throw ApiError.badRequest(`${item.name} has no pouch weight — set it in the item list first`);
+        o.packGrams = item.packGrams;
+      }
       if (o.rejectedQty > 0 && !o.rejectReason) throw ApiError.badRequest(`${item.name}: say why ${o.rejectedQty} pouches were rejected`);
       // Good pouches go into stock only with every QC check ticked.
       const qc = qcResult(item, o.checks);
       if (o.goodQty > 0 && qc.missing.length) {
-        throw ApiError.badRequest(`${item.name}: tick every QC check (${qc.missing.join(', ')}) before posting — pouches that did not pass are rejected, not posted as good`);
+        throw ApiError.badRequest(`${item.name}: tick every QC check (${qc.missing.join(', ')}) before posting${o.loose ? '' : ' — pouches that did not pass are rejected, not posted as good'}`);
       }
       o.checks = qc.checks;
       if (o.pouchItem && o.pouchQty < filledOf(o)) {
@@ -546,6 +606,8 @@ const postBatch = asyncHandler(async (req, res) => {
 
     // Everything used comes off the floor first (what was taken when the batch
     // started), oldest expiry first, and anything more straight from the RM store.
+    // Pouches of another SFG come straight from the SFG store.
+    const pouchIds = new Set((await PmsItem.find({ _id: { $in: used.map((u) => u.item) }, type: 'sfg' }).select('_id').lean()).map((i) => String(i._id)));
     const taken = new Map();
     const moves = [];
     for (const u of doc.uses) {
@@ -554,7 +616,9 @@ const postBatch = asyncHandler(async (req, res) => {
         u.value = 0;
         continue;
       }
-      const drawn = await stock.drawForProduction({ item: u.item, qty: u.qty, to: 'production', taken });
+      const drawn = pouchIds.has(String(u.item))
+        ? await stock.drawLines({ item: u.item, location: 'sfg_store', qty: u.qty, to: 'production', taken, hint: 'make it first, or enter less' })
+        : await stock.drawForProduction({ item: u.item, qty: u.qty, to: 'production', taken });
       u.picks = stock.picksOf(drawn);
       u.value = round2(sum(drawn, (d) => d.value));
       moves.push(...drawn);
@@ -592,8 +656,8 @@ const postBatch = asyncHandler(async (req, res) => {
     let wastageValue = 0;
     let sampleValue = 0;
     for (const o of made) {
-      const item = sfg.get(String(o.item));
-      const kgEach = item.packGrams / 1000;
+      const item = makes.get(String(o.item));
+      const kgEach = o.packGrams / 1000;
       // What one pouch took to fill, and what one good pouch is worth in the store.
       const filledCost = round2(filledPerKg * kgEach + ownPouches(o) / filledOf(o));
       const unitCost = o.goodQty > 0 ? round2(goodPerKg * kgEach + ownPouches(o) / o.goodQty) : 0;
@@ -605,7 +669,11 @@ const postBatch = asyncHandler(async (req, res) => {
       o.lot = lot._id;
       o.unitCost = unitCost;
       o.filledCost = filledCost;
-      if (o.goodQty > 0) {
+      if (o.goodQty > 0 && o.loose) {
+        // Raw material made here: weighed into the store's average like a delivery.
+        await stock.applyReceiptCost(item._id, o.goodQty, unitCost);
+        moves.push({ item: item._id, qty: o.goodQty, from: 'production', to: 'rm_store', lot: lot._id, unitCost });
+      } else if (o.goodQty > 0) {
         item.avgCost = unitCost;
         item.lastCost = unitCost;
         await item.save();
@@ -645,15 +713,17 @@ const postBatch = asyncHandler(async (req, res) => {
     return doc;
   });
 
-  const good = sum(batch.outputs, (o) => o.goodQty);
+  const good = sum(batch.outputs.filter((o) => !o.loose), (o) => o.goodQty);
+  const looseKg = round3(sum(batch.outputs.filter((o) => o.loose), (o) => o.goodQty));
+  const into = [good > 0 ? `${good} pouches are in the SFG store` : '', looseKg > 0 ? `${looseKg} kg is in the RM store for other recipes` : ''].filter(Boolean).join(' and ');
   const lost = sum(batch.outputs, (o) => (o.rejectedQty || 0) + (o.sampleQty || 0));
   await logActivity({
     userId: req.user._id, action: 'PMS_BATCH_POSTED', entity: 'PmsBatch', entityId: batch._id,
-    details: `Posted batch ${batch.number} (${batch.bomName}) — ${good} good pouches, ${batch.totals.goodKg} kg, yield ${batch.totals.yieldPct}%`, ip: req.ip,
+    details: `Posted batch ${batch.number} (${batch.bomName}) — ${good ? `${good} good pouches, ` : ''}${batch.totals.goodKg} kg, yield ${batch.totals.yieldPct}%`, ip: req.ip,
   });
   res.json({
     success: true,
-    message: `Batch ${batch.number} posted — ${good} pouches are in the SFG store (yield ${batch.totals.yieldPct}%)${
+    message: `Batch ${batch.number} posted — ${into || 'no good pouch came out'} (yield ${batch.totals.yieldPct}%)${
       lost > 0 ? `. ${lost} rejected / QC pouches are on the production floor — put them in wastage or samples` : ''
     }. Now fill the batch report`,
     data: presentBatch(batch, req.user),
@@ -720,8 +790,9 @@ const reverseBatch = asyncHandler(async (req, res) => {
       await stock.reverseDoc({ docType: 'production', docId: doc._id, docNo: doc.number, user: req.user, note: req.body.note || '' });
     } catch (err) {
       if (err.statusCode !== 400) throw err;
-      throw ApiError.badRequest(`Pouches of ${doc.number} have already been packed, sent out or put in wastage / samples — reverse those papers first`);
+      throw ApiError.badRequest(`What ${doc.number} made has already been packed, used in another batch, sent out or put in wastage / samples — reverse those papers first`);
     }
+    for (const o of doc.outputs) if (o.loose && o.goodQty > 0) await stock.removeReceiptCost(o.item, o.goodQty, o.unitCost, { alreadyOut: true });
     doc.status = 'reversed';
     doc.closedBy = req.user._id;
     doc.closedAt = new Date();

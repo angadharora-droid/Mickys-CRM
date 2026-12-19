@@ -15,14 +15,14 @@ import { StartBatchDialog } from '@/pages/plant/PlantBatches';
 import LoadError from '@/components/plant/LoadError';
 import { ArrowRight, CalendarRange, Check, ChevronRight, ClipboardPen, Clock, Factory, Flame, Hourglass, Play } from 'lucide-react';
 
-const batchWord = (n) => `${fmtQty(n)} ${n === 1 ? 'batch' : 'batches'}`;
+const kgText = (n) => fmtQty(n, 'kg');
 const longDay = (day) => new Date(`${day}T00:00:00.000Z`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 /**
  * The production desk's first screen. There is no free "start a batch"
- * button: the screen shows what the plan asks for today (and what is left
+ * button: the screen shows the kilos the plan asks for today (and what is left
  * over from earlier days), and a batch is started by choosing it from that
- * list. Starting a batch asks the RM store for its material; the batch waits
+ * list — all the kilos in one go. Starting a batch asks the RM store for its material; the batch waits
  * until the store gives it, then it is on the go and listed to carry on with.
  */
 export default function PlantProduction() {
@@ -62,7 +62,7 @@ export default function PlantProduction() {
   useEffect(() => { load(); }, [load]);
 
   const targets = board?.targets || [];
-  const planned = targets.filter((t) => t.batches > 0 || t.left > 0);
+  const planned = targets.filter((t) => t.kg > 0 || t.leftKg > 0);
   const canStart = Boolean(meta?.canStart);
 
   return (
@@ -90,21 +90,21 @@ export default function PlantProduction() {
             <CardHeader className="pb-3">
               <CardTitle>Planned for today</CardTitle>
               {meta && <p className="text-sm font-medium text-primary dark:text-amber-200">{longDay(meta.date)}{board && ` · Plan ${board.number}`}</p>}
-              <CardDescription>{canStart ? 'Select a product to start a batch using the planned recipe and batch size.' : 'Batch status from the approved production plan.'}</CardDescription>
+              <CardDescription>{canStart ? 'Press a product to make it. What is planned is made in one go, as one batch.' : 'Batch status from the approved production plan.'}</CardDescription>
             </CardHeader>
             {!board ? (
               <div className="border-t">
                 <EmptyState
                   icon={CalendarRange}
                   title="There is no approved plan for this month"
-                  description="Batches are started from the monthly plan. Once the plan is approved, today's batches show here."
+                  description="Production works from the monthly plan. Once it is approved, what to make today shows here."
                 >
                   <Button asChild variant="outline"><Link to="/plant/plan">Open Monthly Plan</Link></Button>
                 </EmptyState>
               </div>
             ) : planned.length === 0 ? (
               <div className="border-t">
-                <EmptyState icon={Check} title="Nothing is planned for today" description="No batch is planned for today and none is left over from earlier days." />
+                <EmptyState icon={Check} title="Nothing is planned for today" description="Nothing is planned for today and nothing is left over from earlier days." />
               </div>
             ) : (
               <CardContent className="border-t p-0">
@@ -116,12 +116,12 @@ export default function PlantProduction() {
                       <TableHead className="text-right">Carried over</TableHead>
                       <TableHead className="text-right">Started</TableHead>
                       <TableHead className="text-right">Finished</TableHead>
-                      <TableHead className="w-56 text-right">Batch status</TableHead>
+                      <TableHead className="w-56 text-right">To make</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {planned.map((t) => {
-                      const can = canStart && t.left > 0 && t.bom;
+                      const can = canStart && t.leftKg > 0 && t.bom;
                       return (
                         <TableRow
                           key={t.bomRoot}
@@ -130,22 +130,22 @@ export default function PlantProduction() {
                         >
                           <TableCell>
                             <p className="text-base font-semibold">{t.name}</p>
-                            <p className="text-xs text-muted-foreground">{fmtQty(t.batchSizeKg, 'kg')} a batch</p>
+                            {t.loose && <p className="text-xs text-muted-foreground">Used in other recipes — make it first</p>}
                           </TableCell>
-                          <TableCell className="text-right text-base font-semibold tabular-nums">{t.batches > 0 ? batchWord(t.batches) : '—'}</TableCell>
+                          <TableCell className="text-right text-base font-semibold tabular-nums">{t.kg > 0 ? kgText(t.kg) : '—'}</TableCell>
                           <TableCell className="text-right tabular-nums">
-                            {t.pending > 0 ? <Chip tone="warn" icon={Clock}>{batchWord(t.pending)}</Chip> : <span className="text-muted-foreground/60">—</span>}
+                            {t.carriedKg > 0 ? <Chip tone="warn" icon={Clock}>{kgText(t.carriedKg)}</Chip> : <span className="text-muted-foreground/60">—</span>}
                           </TableCell>
-                          <TableCell className="text-right tabular-nums">{t.started > 0 ? fmtQty(t.started) : <span className="text-muted-foreground/60">—</span>}</TableCell>
-                          <TableCell className="text-right tabular-nums">{t.posted > 0 ? fmtQty(t.posted) : <span className="text-muted-foreground/60">—</span>}</TableCell>
+                          <TableCell className="text-right tabular-nums">{t.startedKg > 0 ? kgText(t.startedKg) : <span className="text-muted-foreground/60">—</span>}</TableCell>
+                          <TableCell className="text-right tabular-nums">{t.postedKg > 0 ? kgText(t.postedKg) : <span className="text-muted-foreground/60">—</span>}</TableCell>
                           <TableCell className="text-right">
-                            {t.left > 0 ? (
+                            {t.leftKg > 0 ? (
                               canStart ? (
                                 <Button onClick={(e) => { e.stopPropagation(); setAsking(t); }} disabled={!t.bom}>
-                                  <Play className="h-4 w-4" /> Start batch{t.left > 1 ? ` (${fmtQty(t.left)} left)` : ''}
+                                  <Play className="h-4 w-4" /> Make {kgText(t.leftKg)}
                                 </Button>
                               ) : (
-                                <Chip tone="warn" icon={Clock}>{batchWord(t.left)} to start</Chip>
+                                <Chip tone="warn" icon={Clock}>{kgText(t.leftKg)} to start</Chip>
                               )
                             ) : (
                               <Chip tone="good" icon={Check}>All started</Chip>
@@ -289,7 +289,8 @@ export default function PlantProduction() {
       <StartBatchDialog
         open={Boolean(asking)}
         onOpenChange={(v) => !v && setAsking(null)}
-        planned={asking ? { bom: asking.bom, name: asking.name, batchSizeKg: asking.batchSizeKg } : null}
+        planned={asking ? { bom: asking.bom, name: asking.name, leftKg: asking.leftKg } : null}
+        anyKg={Boolean(meta?.canStartUnplanned)}
         date={meta?.date}
       />
       <StartBatchDialog open={unplanned} onOpenChange={setUnplanned} />

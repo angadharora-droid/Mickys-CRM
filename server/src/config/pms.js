@@ -102,6 +102,13 @@ function qcResult(item, sent = []) {
   return { checks, missing: checks.filter((c) => !c.ok).map((c) => c.label) };
 }
 
+/**
+ * A batch that fills no pouches: it only makes material other recipes use
+ * (ginger garlic paste, kept loose). Its cost comes back inside the batches
+ * that use it, so totals of production leave it out.
+ */
+const isLooseBatch = (b) => Boolean(b?.outputs?.length) && b.outputs.every((o) => o.loose);
+
 /** Quantities are kept to 3 decimals (grams on a kg item), money to paise. */
 const round3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -143,6 +150,6 @@ module.exports = {
   LOCATIONS, LOCATION_KEYS, STOCK_LOCATIONS, STORES, PLANT_FLOW, HOME_STORE, locationLabel,
   DOC_TYPES, DOC_LABELS,
   PMS_DESKS, PMS_MODULES, hasDesk, canSeeCost,
-  QC_DEFAULT_CHECK, qcChecksFor, qcResult,
+  QC_DEFAULT_CHECK, qcChecksFor, qcResult, isLooseBatch,
   round3, round2, nameKey, dayToDate, isDayKey, isMonthKey, isObjectId, isExpired, daysToExpiry,
 };

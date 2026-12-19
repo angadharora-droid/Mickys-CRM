@@ -89,7 +89,8 @@ const listLedger = asyncHandler(async (req, res) => {
 const STATUS_SPEC = {
   // Issued = taken for production: at a batch's start (issue), or straight
   // from the store when a batch or packing used more than was taken.
-  rm_store: { types: ['rm', 'pm'], in: ['qc'], out: ['issue', 'production', 'packing'], inLabel: 'Received', outLabel: 'Issued' },
+  // Material cooked here for other recipes (ginger garlic paste) comes in from production.
+  rm_store: { types: ['rm', 'pm'], in: ['qc', 'production'], out: ['issue', 'production', 'packing'], inLabel: 'Received', outLabel: 'Issued' },
   sfg_store: { types: ['sfg'], in: ['production'], out: ['packing'], inLabel: 'Produced', outLabel: 'Issued to FG' },
   // The FG store holds packed pouches (SFG items — a box can hold any of them, mixed);
   // 'fg' stays for boxes packed before that change.
@@ -115,9 +116,11 @@ const storeStatus = asyncHandler(async (req, res) => {
           item: 1, docType: 1,
           before: { $lt: ['$dayKey', from] },
           signed: { $cond: [{ $eq: ['$to', store] }, '$qty', { $multiply: ['$qty', -1] }] },
+          // Which way the paper moves stock; a reversal is the same paper taken back.
+          into: { $ne: [{ $eq: ['$to', store] }, { $eq: ['$reversal', true] }] },
         },
       },
-      { $group: { _id: { item: '$item', before: '$before', docType: '$docType' }, qty: { $sum: '$signed' } } },
+      { $group: { _id: { item: '$item', before: '$before', docType: '$docType', into: '$into' }, qty: { $sum: '$signed' } } },
     ]),
   ]);
 
@@ -129,8 +132,8 @@ const storeStatus = asyncHandler(async (req, res) => {
     const f = fig.get(id);
     // The opening stock sheet is the opening balance, whatever day it was posted.
     if (m._id.before || m._id.docType === 'opening') f.opening += m.qty;
-    else if (spec.in.includes(m._id.docType)) f.received += m.qty;
-    else if (spec.out.includes(m._id.docType)) f.issued -= m.qty;
+    else if (m._id.into && spec.in.includes(m._id.docType)) f.received += m.qty;
+    else if (!m._id.into && spec.out.includes(m._id.docType)) f.issued -= m.qty;
     else f.other += m.qty;
   }
 
@@ -144,7 +147,7 @@ const storeStatus = asyncHandler(async (req, res) => {
   if (showWaiting) {
     const days = planner.daysOf(today.slice(0, 7));
     waitingTo = days[days.length - 1];
-    const [{ need, plans }, onFloor, all, usable] = await Promise.all([
+    const [{ need, makes, plans }, onFloor, all, usable] = await Promise.all([
       planner.needForRange(today, waitingTo),
       stock.balances({ locations: ['floor'], skipExpired: true }),
       stock.balances({ locations: [store] }),
@@ -159,8 +162,9 @@ const storeStatus = asyncHandler(async (req, res) => {
     planNumbers = plans.map((p) => p.number);
     const floor = new Map();
     for (const b of onFloor) floor.set(b.item, round3((floor.get(b.item) || 0) + b.qty));
-    // What is already on the floor does not have to leave the store again.
-    waiting = new Map([...need].map(([id, qty]) => [id, round3(Math.max(0, qty - (floor.get(id) || 0)))]));
+    // What is already on the floor does not have to leave the store again,
+    // and what is cooked here in those days comes into it first.
+    waiting = new Map([...need].map(([id, qty]) => [id, round3(Math.max(0, qty - (floor.get(id) || 0) - (makes.get(id) || 0)))]));
   }
 
   const rows = items

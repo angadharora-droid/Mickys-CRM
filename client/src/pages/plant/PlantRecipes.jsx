@@ -43,7 +43,7 @@ function StatusChip({ status }) {
 const KIND = {
   sfg: {
     tag: 'SFG', tone: 'info', label: 'SFG recipes', new: 'New SFG recipe',
-    about: 'Cooked from raw material as one batch, and filled into pouches (SKUs).',
+    about: 'Cooked from raw material, then filled into pouches (SKUs) or kept loose for other recipes.',
   },
   fg: {
     tag: 'FG', tone: 'good', label: 'FG recipes', new: 'New FG recipe',
@@ -189,8 +189,8 @@ export default function PlantRecipes() {
               <TableRow>
                 <TableHead className="w-[22%]">Product</TableHead>
                 <TableHead className="w-28">BOM ID</TableHead>
-                <TableHead className="w-28 text-right">One batch</TableHead>
-                <TableHead>Made from (RM)</TableHead>
+                <TableHead className="w-28 text-right">Written for</TableHead>
+                <TableHead>Made from</TableHead>
                 <TableHead className="w-[20%]">Filled into (SKU)</TableHead>
                 {showCost && <TableHead className="w-28 text-right">Material / kg</TableHead>}
                 <TableHead className="w-40">Status</TableHead>
@@ -210,7 +210,7 @@ export default function PlantRecipes() {
                   </TableCell>
                   <TableCell className="py-3">
                     <div className="flex flex-wrap gap-1">
-                      {(r.outputs || []).filter((o) => o.item).map((o) => <Chip key={o.item._id} tone="info">{o.item.name}</Chip>)}
+                      {(r.outputs || []).filter((o) => o.item).map((o) => <Chip key={o.item._id} tone={isLoose(o.item) ? 'violet' : 'info'}>{o.item.name}{isLoose(o.item) ? ' (loose)' : ''}</Chip>)}
                     </div>
                   </TableCell>
                   {showCost && <TableCell className="py-3 text-right tabular-nums">{r.figures.costPerKg > 0 ? fmtMoney(r.figures.costPerKg, { paise: true }) : '—'}</TableCell>}
@@ -270,12 +270,22 @@ export default function PlantRecipes() {
 // One recipe: entered as a draft, approved into use, revised as a new version
 // ---------------------------------------------------------------------------
 
-/** kg a line weighs, where its unit says so (kg or g); otherwise not counted. */
+/** Made and kept loose in the RM store, in kilos, for other recipes — not filled into pouches. */
+const isLoose = (item) => Boolean(item?.type) && item.type !== 'sfg';
+
+/** kg a line weighs, where its unit says so (kg, g, or a pouch with a weight); otherwise not counted. */
 const lineKg = (line) => {
   const qty = Number(line.qty) || 0;
+  if (line.item?.type === 'sfg') return line.item.packGrams > 0 ? (qty * line.item.packGrams) / 1000 : null;
   if (line.item?.unit === 'kg') return qty;
   if (line.item?.unit === 'g') return qty / 1000;
   return null;
+};
+
+/** Batches are numbered by the day they are made: MG19L26 is 19 December 2026. */
+const sampleBatchNo = (prefix) => {
+  const d = new Date();
+  return `${prefix.trim().toUpperCase() || 'MG'}${String(d.getDate()).padStart(2, '0')}${'ABCDEFGHIJKL'[d.getMonth()]}${String(d.getFullYear()).slice(2)}`;
 };
 
 const BLANK = { name: '', batchPrefix: '', batchSizeKg: '', expectedWastagePct: '', notes: '' };
@@ -319,7 +329,7 @@ export function RecipeForm() {
       name: doc.name, batchPrefix: doc.batchPrefix || '', batchSizeKg: doc.batchSizeKg || '', expectedWastagePct: doc.expectedWastagePct || '', notes: doc.notes || '',
     });
     setIngredients(doc.ingredients.filter((l) => l.item).map((l) => ({ key: newKey(), item: l.item, qty: l.qty })));
-    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item })));
+    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item, loose: isLoose(o.item) })));
     setErrors({});
     setDirty(false);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -379,7 +389,7 @@ export function RecipeForm() {
   const ingredientKg = weighed.reduce((s, k) => s + k, 0);
   const materialCost = ingredients.reduce((s, l) => s + (Number(l.qty) || 0) * (l.item?.avgCost || 0), 0);
   const uncosted = ingredients.filter((l) => l.item && !(l.item.avgCost > 0)).length;
-  const per = isFg ? 'box' : 'batch';
+  const per = isFg ? 'box' : batchKg > 0 ? fmtQty(batchKg, 'kg') : 'batch';
   const chosen = ingredients.filter((l) => l.item);
   const carton = isFg ? cartonOf(chosen) : null;
 
@@ -390,13 +400,13 @@ export function RecipeForm() {
     } else {
       if (form.name.trim().length < 2) found.name = 'Give the recipe a name';
       if (!/^[A-Za-z]{2,5}$/.test(form.batchPrefix.trim())) found.batchPrefix = '2 to 5 letters, for example MG';
-      if (!(batchKg > 0)) found.batchSizeKg = 'Enter the size of one batch in kg';
+      if (!(batchKg > 0)) found.batchSizeKg = 'Enter how many kilos the recipe is written for';
     }
     if (!isFg && chosen.length === 0) found.ingredients = 'Add at least one ingredient';
     if (isFg && chosen.some((l) => !['rm', 'pm'].includes(l.item.type))) found.ingredients = 'A box takes packing or raw material only — remove the pouch line; pouches are chosen when packing';
     else if (isFg && !chosen.some((l) => l.item.type === 'pm')) found.ingredients = 'Add the carton one box takes (a packing item)';
-    for (const l of chosen) if (!(Number(l.qty) > 0)) found[l.key] = `Enter the quantity for one ${per}`;
-    if (!isFg && outputs.filter((o) => o.item).length === 0) found.outputs = 'Choose at least one pouch size';
+    for (const l of chosen) if (!(Number(l.qty) > 0)) found[l.key] = `Enter the quantity for ${isFg ? 'one box' : per}`;
+    if (!isFg && outputs.filter((o) => o.item).length === 0) found.outputs = 'Choose at least one pouch size, or keep it loose for other recipes';
     setErrors(found);
     const first = Object.keys(found)[0];
     if (first) {
@@ -543,7 +553,7 @@ export function RecipeForm() {
       {!editable && status === 'active' && canEdit && (
         <Alert className="mb-4">
           <Info className="h-4 w-4" />
-          <AlertDescription>A recipe in use is never edited. Revising it starts a new version, which takes over once it is approved — batches already made keep the version they were made with.</AlertDescription>
+          <AlertDescription>A recipe in use is never edited. Revising it starts a new version, which takes over once it is approved. Batches already made keep the version they were made with.</AlertDescription>
         </Alert>
       )}
 
@@ -564,14 +574,14 @@ export function RecipeForm() {
 
         {!isFg && (
         <Card>
-          <CardHeader className="pb-3"><CardTitle>The batch</CardTitle></CardHeader>
+          <CardHeader className="pb-3"><CardTitle>The recipe</CardTitle></CardHeader>
           <CardContent>
             {editable ? (
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field className="sm:col-span-2" label="Recipe name" htmlFor="recipe-name" required error={errors.name}>
                   <Input id="recipe-name" className="h-11 sm:h-10" value={form.name} onChange={set('name')} maxLength={120} autoComplete="off" placeholder="e.g. Mango Pickle" aria-invalid={Boolean(errors.name)} />
                 </Field>
-                <Field label="Size of one batch" htmlFor="recipe-batchSizeKg" required error={errors.batchSizeKg} hint="What one cooking gives, before wastage.">
+                <Field label="Quantities are written for" htmlFor="recipe-batchSizeKg" required error={errors.batchSizeKg} hint="Any quantity can be cooked: the ingredients are worked out for the kilos being made.">
                   <NumberField id="recipe-batchSizeKg" unit="kg" value={form.batchSizeKg} onChange={set('batchSizeKg')} aria-invalid={Boolean(errors.batchSizeKg)} />
                 </Field>
                 <Field label="Expected wastage" htmlFor="recipe-expectedWastagePct" hint="Normal loss in cooking and filling. Actual loss is compared with this.">
@@ -579,17 +589,17 @@ export function RecipeForm() {
                 </Field>
                 <Field
                   label="Batch number starts with" htmlFor="recipe-batchPrefix" required error={errors.batchPrefix}
-                  hint={`Batches will be numbered ${(form.batchPrefix.trim() || 'MG').toUpperCase()}-0001, ${(form.batchPrefix.trim() || 'MG').toUpperCase()}-0002…`}
+                  hint={`Then the day it is made: a batch made today would be ${sampleBatchNo(form.batchPrefix)}.`}
                 >
                   <Input id="recipe-batchPrefix" className="h-11 font-mono uppercase sm:h-10" value={form.batchPrefix} onChange={set('batchPrefix')} maxLength={5} autoComplete="off" placeholder="MG" aria-invalid={Boolean(errors.batchPrefix)} />
                 </Field>
               </div>
             ) : (
               <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div><dt className="text-xs text-muted-foreground">One batch</dt><dd className="text-lg font-bold tabular-nums">{fmtQty(bom.batchSizeKg, 'kg')}</dd></div>
+                <div><dt className="text-xs text-muted-foreground">Written for</dt><dd className="text-lg font-bold tabular-nums">{fmtQty(bom.batchSizeKg, 'kg')}</dd></div>
                 <div><dt className="text-xs text-muted-foreground">Expected wastage</dt><dd className="text-lg font-bold tabular-nums">{fmtQty(bom.expectedWastagePct || 0)}%</dd></div>
                 <div><dt className="text-xs text-muted-foreground">Good output</dt><dd className="text-lg font-bold tabular-nums">{fmtQty(goodKg, 'kg')}</dd></div>
-                <div><dt className="text-xs text-muted-foreground">Batch numbers</dt><dd className="font-mono text-lg font-bold">{bom.batchPrefix}-0001…</dd></div>
+                <div><dt className="text-xs text-muted-foreground">A batch made today</dt><dd className="font-mono text-lg font-bold">{sampleBatchNo(bom.batchPrefix)}</dd></div>
               </dl>
             )}
           </CardContent>
@@ -598,11 +608,11 @@ export function RecipeForm() {
 
         <Card>
           <CardHeader className="pb-3">
-            <CardTitle>{isFg ? 'Material for one box' : 'Ingredients for one batch (RM)'}</CardTitle>
+            <CardTitle>{isFg ? 'Material for one box' : batchKg > 0 ? `Ingredients for ${fmtQty(batchKg, 'kg')}` : 'Ingredients'}</CardTitle>
             <CardDescription>
               {isFg
                 ? 'What one box takes. The first packing item with quantity 1 is the carton — spoiled cartons at packing count against it. Any pouches can go into the box; they are chosen when packing.'
-                : 'Raw material and any packing material the batch itself uses. The store issues exactly these against an indent.'}
+                : 'Raw material, any packing material the cooking uses, and anything made here, such as a garlic paste: the plan then cooks that too instead of buying it.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -613,9 +623,9 @@ export function RecipeForm() {
                     <div className="grid gap-2 sm:grid-cols-[1fr_170px_44px] sm:items-start">
                       <ItemPicker
                         id={i === 0 ? 'recipe-ingredients' : undefined}
-                        types={isFg ? ['pm', 'rm'] : ['rm', 'pm']} value={l.item} exclude={usedIngredients}
+                        types={isFg ? ['pm', 'rm'] : ['rm', 'pm', 'sfg']} value={l.item} exclude={usedIngredients}
                         onChange={(item) => setLine(l.key, { item })}
-                        placeholder={isFg ? 'Search carton, tape, leaflet…' : 'Search raw or packing material…'}
+                        placeholder={isFg ? 'Search carton, tape, leaflet…' : 'Search material, or a paste made here…'}
                       />
                       <div className="flex gap-2 sm:contents">
                         <div className="flex-1">
@@ -636,9 +646,14 @@ export function RecipeForm() {
                     </div>
                     {errors[l.key] && <p className="mt-1 text-xs text-destructive" role="alert">{errors[l.key]}</p>}
                     {carton && l.key === carton.key && <p className="mt-1 text-xs text-muted-foreground">This is the carton — spoiled cartons count against it.</p>}
+                    {l.item?.type === 'sfg' && (
+                      <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                        Pouches made here, from the SFG store{l.item.packGrams > 0 ? ` · ${fmtQty(l.item.packGrams, 'g')} each${Number(l.qty) > 0 ? `, ${fmtQty(lineKg(l), 'kg')} in all` : ''}` : ''}
+                      </p>
+                    )}
                     {showCost && l.item?.avgCost > 0 && Number(l.qty) > 0 && (
                       <p className="mt-1 text-xs tabular-nums text-muted-foreground">
-                        {fmtMoney(l.item.avgCost, { paise: true })}/{l.item.unit} · {fmtMoney(Number(l.qty) * l.item.avgCost)} a {per}
+                        {fmtMoney(l.item.avgCost, { paise: true })}/{l.item.unit} · {fmtMoney(Number(l.qty) * l.item.avgCost)} {isFg ? 'a' : 'for'} {per}
                       </p>
                     )}
                   </div>
@@ -657,10 +672,12 @@ export function RecipeForm() {
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs text-muted-foreground">{l.item.code}</span>
                         {carton && l.key === carton.key && <Chip>Carton</Chip>}
+                        {(l.item.type === 'sfg' || bom?.madeHere?.includes(l.item._id)) && <Chip tone="violet">Made here</Chip>}
                       </span>
                     </span>
                     <span className="shrink-0 text-right">
                       <span className="block font-semibold tabular-nums">{fmtQty(l.qty, l.item.unit)}</span>
+                      {l.item.type === 'sfg' && l.item.packGrams > 0 && <span className="block text-xs tabular-nums text-muted-foreground">{fmtQty(lineKg(l), 'kg')}</span>}
                       {showCost && l.item.avgCost > 0 && <span className="block text-xs tabular-nums text-muted-foreground">{fmtMoney(l.qty * l.item.avgCost)}</span>}
                     </span>
                   </li>
@@ -687,14 +704,14 @@ export function RecipeForm() {
                     <p className="text-xs text-muted-foreground">Ingredients by weight</p>
                     <p className="font-semibold tabular-nums">{fmtQty(ingredientKg, 'kg')}</p>
                     {batchKg > 0 && Math.abs(ingredientKg - batchKg) / batchKg > 0.25 && (
-                      <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">Far from the {fmtQty(batchKg, 'kg')} batch — check the quantities.</p>
+                      <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-400">Far from the {fmtQty(batchKg, 'kg')} it is written for — check the quantities.</p>
                     )}
                   </div>
                 )}
                 {showCost && materialCost > 0 && (
                   <>
                     <div>
-                      <p className="text-xs text-muted-foreground">Material for one batch</p>
+                      <p className="text-xs text-muted-foreground">Material for {per}</p>
                       <p className="font-semibold tabular-nums">{fmtMoney(materialCost)}</p>
                     </div>
                     <div>
@@ -717,7 +734,7 @@ export function RecipeForm() {
         <Card>
           <CardHeader className="pb-3">
             <CardTitle>Filled into (SKU)</CardTitle>
-            <CardDescription>The pouch sizes (SFG) this batch can be filled into. Production says on the day how many of each were filled.</CardDescription>
+            <CardDescription>The pouch sizes (SFG) it can be filled into; production says on the day how many of each were filled. A paste that only goes into other recipes is not filled — keep it loose, in kilos.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {editable ? (
@@ -727,8 +744,8 @@ export function RecipeForm() {
                     <div className="flex gap-2">
                       <ItemPicker
                         id={i === 0 ? 'recipe-outputs' : undefined} className="flex-1"
-                        types={['sfg']} value={o.item} exclude={usedOutputs}
-                        onChange={(item) => setOutput(o.key, item)} placeholder="Search SFG pouch…"
+                        types={o.loose ? ['rm'] : ['sfg']} value={o.item} exclude={[...usedOutputs, ...(o.loose ? usedIngredients : [])]}
+                        onChange={(item) => setOutput(o.key, item)} placeholder={o.loose ? 'Search the raw material this makes…' : 'Search SFG pouch…'}
                       />
                       <Button
                         type="button" variant="ghost" className="h-11 w-11 shrink-0 px-0 text-muted-foreground hover:text-destructive sm:h-10 sm:w-10"
@@ -738,10 +755,16 @@ export function RecipeForm() {
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>
-                    {o.item && (
+                    {o.loose ? (
+                      <p className={cn('mt-1 text-xs', !o.item || o.item.unit === 'kg' ? 'text-muted-foreground' : 'text-destructive')}>
+                        {o.item && o.item.unit !== 'kg'
+                          ? `This is kept in ${o.item.unit}. Only a raw material kept in kg can be made here.`
+                          : `Kept loose in the RM store${goodKg > 0 ? `, about ${fmtQty(goodKg, 'kg')}` : ''}. The recipes that use it take it from there, and the plan cooks it instead of buying it.`}
+                      </p>
+                    ) : o.item && (
                       <p className={cn('mt-1 text-xs', o.item.packGrams > 0 ? 'text-muted-foreground' : 'text-destructive')}>
                         {o.item.packGrams > 0
-                          ? `${fmtQty(o.item.packGrams)} g a pouch${goodKg > 0 ? ` · about ${fmtQty(Math.floor((goodKg * 1000) / o.item.packGrams))} pouches if the whole batch goes into this size` : ''}`
+                          ? `${fmtQty(o.item.packGrams)} g a pouch${goodKg > 0 ? ` · about ${fmtQty(Math.floor((goodKg * 1000) / o.item.packGrams))} pouches if all ${fmtQty(batchKg, 'kg')} goes into this size` : ''}`
                           : 'This pouch has no weight yet — set it under Items before saving.'}
                       </p>
                     )}
@@ -752,6 +775,11 @@ export function RecipeForm() {
                   <Button type="button" variant="outline" className="h-11 w-full sm:h-10 sm:w-auto" onClick={() => { setOutputs((os) => [...os, { key: newKey(), item: null }]); setDirty(true); }}>
                     <Plus className="h-4 w-4" /> Add pouch size
                   </Button>
+                  {!outputs.some((o) => o.loose) && (
+                    <Button type="button" variant="ghost" className="h-11 sm:h-10" onClick={() => { setOutputs((os) => [...os.filter((o) => o.item), { key: newKey(), item: null, loose: true }]); setDirty(true); }}>
+                      <Plus className="h-4 w-4" /> Keep it loose, for other recipes
+                    </Button>
+                  )}
                   {canItems && (
                     <Button
                       type="button" variant="ghost" className="h-11 sm:h-10"
@@ -775,8 +803,8 @@ export function RecipeForm() {
                       <span className="font-mono text-xs text-muted-foreground">{o.item.code}</span>
                     </span>
                     <span className="shrink-0 text-right text-sm">
-                      <span className="block font-semibold tabular-nums">{fmtQty(o.item.packGrams)} g</span>
-                      {goodKg > 0 && o.item.packGrams > 0 && (
+                      {isLoose(o.item) ? <Chip tone="violet">Kept loose, for other recipes</Chip> : <span className="block font-semibold tabular-nums">{fmtQty(o.item.packGrams)} g</span>}
+                      {!isLoose(o.item) && goodKg > 0 && o.item.packGrams > 0 && (
                         <span className="block text-xs tabular-nums text-muted-foreground">up to {fmtQty(Math.floor((goodKg * 1000) / o.item.packGrams))} pouches</span>
                       )}
                     </span>
@@ -856,7 +884,7 @@ export function RecipeForm() {
         title={`Put ${form.name.trim() || 'this recipe'} into use?`}
         description={isFg
           ? `Each box packed as ${form.name.trim() || 'this box'} will take ${boxTakes(chosen) || 'the material listed'}, with any pouches chosen at packing${bom?.version > 1 ? `; version ${bom.version - 1} is kept as an old version` : ''}. To change it later, revise it.`
-          : `Production will make batches of ${fmtQty(batchKg, 'kg')} from this version${bom?.version > 1 ? `, and version ${bom.version - 1} is kept as an old version` : ''}. To change it later, revise it — it cannot be edited once in use.`}
+          : `Production will cook from this version, with the ingredients worked out for the kilos being made${bom?.version > 1 ? `, and version ${bom.version - 1} is kept as an old version` : ''}. To change it later, revise it — it cannot be edited once in use.`}
         confirmLabel="Approve and use"
         variant="default"
         loading={busy === 'approve'}

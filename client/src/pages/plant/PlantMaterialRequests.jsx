@@ -125,7 +125,7 @@ export default function PlantMaterialRequests() {
                       <span className="font-normal text-muted-foreground">{b.bomName}</span>
                     </CardTitle>
                     <CardDescription>
-                      {fmtQty(b.plannedKg, 'kg')} batch · for {formatDate(b.date)}
+                      {fmtQty(b.plannedKg, 'kg')} · for {formatDate(b.date)}
                       {shiftLine(b) ? ` · ${shiftLine(b)}` : ''}
                       {b.askedBy?.name ? ` · asked by ${b.askedBy.name}` : ''}
                       {b.indent?.number ? ` · ${b.indent.number}` : ''}
@@ -159,6 +159,11 @@ export default function PlantMaterialRequests() {
                       ))}
                     </TableBody>
                   </Table>
+                  {b.pouches?.length > 0 && (
+                    <p className="border-t px-4 py-3 text-sm text-muted-foreground sm:px-6">
+                      It also uses {b.pouches.map((p) => `${fmtQty(p.qty, p.item.unit)} of ${p.item.name}`).join(', ')} from the SFG store. You do not give these: they leave the SFG store when the batch is posted.
+                    </p>
+                  )}
                   {canGive && (
                     <div className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3 sm:px-6">
                       {short.length > 0 && (
