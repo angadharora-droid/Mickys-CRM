@@ -721,6 +721,10 @@ const postBatch = asyncHandler(async (req, res) => {
     return doc;
   });
 
+  // Finished: it goes onto its day's production report if that is already
+  // saved. Where somebody is saving that sheet just now, the sheet offers it.
+  await dayReport.syncBatchIntoDayReport(batch._id).catch(() => null);
+
   const good = sum(batch.outputs.filter((o) => !o.loose), (o) => o.goodQty);
   const looseKg = round3(sum(batch.outputs.filter((o) => o.loose), (o) => o.goodQty));
   const into = [good > 0 ? `${good} pouches are in the SFG store` : '', looseKg > 0 ? `${looseKg} kg is in the RM store for other recipes` : ''].filter(Boolean).join(' and ');
@@ -808,6 +812,7 @@ const reverseBatch = asyncHandler(async (req, res) => {
     await doc.save();
     return doc;
   });
+  await dayReport.dropBatchFromDayReport(batch).catch(() => null);
   await logActivity({
     userId: req.user._id, action: 'PMS_BATCH_REVERSED', entity: 'PmsBatch', entityId: batch._id,
     details: `Reversed batch ${batch.number}${batch.closeNote ? ` — ${batch.closeNote}` : ''}`, ip: req.ip,

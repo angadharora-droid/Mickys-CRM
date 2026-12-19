@@ -1,6 +1,6 @@
 const express = require('express');
 
-const { authenticate, requireAnyModule } = require('../middleware/auth');
+const { authenticate, authorize, requireAnyModule } = require('../middleware/auth');
 const validate = require('../middleware/validate');
 const pmsDevice = require('../middleware/pmsDevice');
 const ApiError = require('../utils/ApiError');
@@ -20,6 +20,7 @@ const plan = require('../controllers/pmsPlan.controller');
 const costing = require('../controllers/pmsCosting.controller');
 const dayReport = require('../controllers/pmsDayReport.controller');
 const dayClose = require('../controllers/pmsDayClose.controller');
+const trial = require('../controllers/pmsTrialClear.controller');
 
 /**
  * Plant (PMS) routes, mounted at /api/pms. Every route needs a signed-in user
@@ -259,5 +260,10 @@ router.get('/costing/cogs', desk('management', 'accounts'), costing.getCogs);
 // ---------- Settings ----------
 router.get('/settings', master.getPmsSettings);
 router.put('/settings', MANAGEMENT, validate(v.pmsSettingsSchema), master.updatePmsSettings);
+
+// ---------- Clearing the trial entries before real work starts ----------
+// Admin only, and once only. Run from the owner's own window, not a screen.
+router.get('/trial-entries', authorize('admin'), trial.getTrialEntries);
+router.post('/trial-entries/clear', authorize('admin'), validate(v.pmsTrialClearSchema), trial.clearTrialEntries);
 
 module.exports = router;

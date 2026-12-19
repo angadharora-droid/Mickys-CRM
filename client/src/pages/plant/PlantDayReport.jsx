@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
@@ -14,12 +14,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ActionBar, BackLink, Chip, Field } from '@/components/plant/PlantBits';
 import LoadError, { RecordError } from '@/components/plant/LoadError';
-import { ChevronRight, FileSpreadsheet, Loader2, Plus, Trash2 } from 'lucide-react';
+import DaySummary, { METERS, StillMaking, meterUsed } from '@/components/plant/DaySummary';
+import { ChevronRight, FileSpreadsheet, Loader2, Pencil, Plus, Printer, Trash2 } from 'lucide-react';
 
 /**
  * Daily Production Report: the plant's sheet for one production day, laid
  * out like the Excel sheet it replaces. Production lines start from the day's
- * batches; everything else is typed by the shift executive.
+ * finished batches; everything else is typed by the shift executive. A day
+ * opens as a summary to read; the sheet to fill in is one press away.
  */
 
 const dayLabel = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -87,7 +89,7 @@ export default function PlantDayReports() {
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-6">Date</TableHead>
-                <TableHead className="text-right">Batches</TableHead>
+                <TableHead className="text-right">Batches finished</TableHead>
                 <TableHead>Report</TableHead>
                 <TableHead className="text-right">Kettle output</TableHead>
                 <TableHead className="text-right">Kg filled</TableHead>
@@ -100,11 +102,11 @@ export default function PlantDayReports() {
               {rows.map((r) => (
                 <TableRow key={r.date} className="cursor-pointer" onClick={() => navigate(`/plant/day-report/${r.date}`)}>
                   <TableCell className="pl-6 font-medium"><Link className="text-primary hover:underline" to={`/plant/day-report/${r.date}`} onClick={(e) => e.stopPropagation()}>{dayLabel(r.date)}</Link></TableCell>
-                  <TableCell className="text-right tabular-nums">{r.batches || '—'}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.batches || '—'}{r.making > 0 && <span className="block text-xs text-muted-foreground">{r.making} in production</span>}</TableCell>
                   <TableCell>
                     {r.report
                       ? <span className="text-sm">{[r.report.shift && `Shift ${r.report.shift}`, r.report.executive].filter(Boolean).join(' · ') || 'Saved'}<span className="block text-xs text-muted-foreground">by {r.report.updatedBy || 'someone'}</span></span>
-                      : <Chip tone="warn">Not filled yet</Chip>}
+                      : r.batches ? <Chip tone="warn">Not filled yet</Chip> : <Chip>Production not finished</Chip>}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{r.report?.totals.kettleKg ? fmtQty(r.report.totals.kettleKg, 'kg') : '—'}</TableCell>
                   <TableCell className="text-right tabular-nums">{r.report?.totals.totalKg ? fmtQty(r.report.totals.totalKg, 'kg') : '—'}</TableCell>
@@ -159,7 +161,7 @@ function Cell({ value, onChange, type = 'text', className, list, placeholder, re
 
 const sections = [
   ['production', 'Production'],
-  ['summary', 'Summary'],
+  ['summary', 'Product loss'],
   ['retort', 'Retort'],
   ['boiler', 'Boiler'],
   ['power', 'Power'],
@@ -206,6 +208,7 @@ const blank = {
 
 export function DayReportForm() {
   const { date } = useParams();
+  const [params, setParams] = useSearchParams();
   const [rep, setRep] = useState(null);
   const [info, setInfo] = useState(null);
   const [meta, setMeta] = useState(null);
@@ -227,7 +230,22 @@ export function DayReportForm() {
   }, [date]);
   useEffect(() => { setRep(null); load(); }, [load]);
 
+  // Closing the browser with figures typed and not saved asks first.
+  useEffect(() => {
+    if (!dirty) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
   const canEdit = Boolean(meta?.canEdit);
+  const filling = canEdit && params.get('fill') === '1';
+  const show = (fill) => {
+    setParams(fill ? { fill: '1' } : {});
+    document.querySelector('main')?.scrollTo({ top: 0 });
+  };
+  /** A meter reading. Units used follow from the two readings, so they are not typed. */
+  const setReading = (k, v) => set({ power: { ...rep.power, [k]: v, ...(['kwh', 'prevKwh'].includes(k) && { perDay: null }) } });
   const set = (patch) => { setRep((r) => ({ ...r, ...patch })); setDirty(true); };
   const setRow = (list, i, patch) => { setRep((r) => ({ ...r, [list]: r[list].map((x, j) => (j === i ? { ...x, ...patch } : x)) })); setDirty(true); };
   const addRow = (list, row) => { setRep((r) => ({ ...r, [list]: [...r[list], row] })); setDirty(true); };
@@ -273,6 +291,12 @@ export function DayReportForm() {
       toast.error('Write times as hours:minutes, for example 6:30');
       return;
     }
+    const less = METERS.find((m) => meterUsed(rep.power, m) < 0);
+    if (less) {
+      toast.error(`Power: today's ${less[2]} reading is less than the previous day's. Check both readings.`);
+      document.getElementById('power')?.scrollIntoView({ block: 'center' });
+      return;
+    }
     setBusy(true);
     try {
       const body = {
@@ -283,6 +307,7 @@ export function DayReportForm() {
       const res = await api.put(`/pms/day-reports/${date}`, body);
       toast.success(res.data.message);
       await load();
+      show(false);
     } catch (err) {
       toast.error(apiError(err));
     } finally {
@@ -298,10 +323,30 @@ export function DayReportForm() {
   const ro = !canEdit;
   const hints = meta.hints;
 
+  if (!filling) {
+    const about = [dayLabel(date), rep.shift && `Shift ${rep.shift}`, rep.executive && `Shift executive ${rep.executive}`, info.exists ? `saved by ${rep.updatedBy?.name || 'someone'}` : 'not saved yet'];
+    return (
+      <div className="print:text-[11px]">
+        <div className="print:hidden"><BackLink to="/plant/day-report">All days</BackLink></div>
+        <PageHeader showTitle title="Daily Production Report" description={about.filter(Boolean).join(' · ')}>
+          <Button type="button" variant="outline" className="print:hidden" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
+          {canEdit && <Button type="button" className="print:hidden" onClick={() => show(true)}><Pencil className="h-4 w-4" /> {info.exists ? 'Change the report' : 'Fill in the report'}</Button>}
+        </PageHeader>
+        {dirty && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200 print:hidden">
+            <p>What you typed is not saved yet.</p>
+            <Button size="sm" disabled={busy} onClick={save}>Save it</Button>
+          </div>
+        )}
+        <DaySummary rep={rep} info={info} canEdit={canEdit} onFill={() => show(true)} />
+      </div>
+    );
+  }
+
   return (
     <div className="print:text-[11px]">
-      <div className="print:hidden"><BackLink to="/plant/day-report">Daily Production Report</BackLink></div>
-      <PageHeader showTitle title="Daily Production Report" description={dayLabel(date)} />
+      <div className="print:hidden"><BackLink to={`/plant/day-report/${date}`}>Summary of the day</BackLink></div>
+      <PageHeader showTitle title="Fill in the production report" description={dayLabel(date)} />
       <SectionLinks sections={sections} />
 
       <datalist id="dpr-machines">{hints.machines.map((x) => <option key={x} value={x} />)}</datalist>
@@ -323,19 +368,21 @@ export function DayReportForm() {
               <div className="w-64"><Cell label="Shift executive" list="dpr-executives" value={rep.executive} readOnly={ro} onChange={(v) => set({ executive: v })} /></div>
             </Field>
             <p className="ml-auto text-xs text-muted-foreground print:hidden">
-              {info.exists ? `Last saved by ${rep.updatedBy?.name || 'someone'} on ${new Date(rep.updatedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Not saved yet — the lines below come from the day’s batches.'}
+              {info.exists ? `Last saved by ${rep.updatedBy?.name || 'someone'} on ${new Date(rep.updatedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Not saved yet. The lines below come from the batches finished on this day.'}
             </p>
           </CardContent>
         </Card>
 
+        <StillMaking making={info.making} />
+
         {info.missing.length > 0 && canEdit && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200 print:hidden">
-            <p>{[...new Set(info.missing.map((l) => l.batchNo))].join(', ')} {info.missing.length === 1 ? 'was' : 'were'} started after this report was saved.</p>
+            <p>{[...new Set(info.missing.map((l) => l.batchNo))].join(', ')} {new Set(info.missing.map((l) => l.batchNo)).size === 1 ? 'was' : 'were'} finished after this report was saved.</p>
             <Button size="sm" variant="outline" onClick={() => { set({ lines: [...rep.lines, ...info.missing], retort: [...rep.retort, ...(info.missingRetort || [])] }); setInfo((x) => ({ ...x, missing: [], missingRetort: [] })); }}>Add to the report</Button>
           </div>
         )}
 
-        <Section id="production" title="Production" description="One line per product filled. Kettle output is weighed on the floor." onAdd={() => addRow('lines', blank.line())} addLabel="Add a line" canEdit={canEdit}>
+        <Section id="production" title="Production" description="One line per product filled, from the batches finished on this day. Kettle output is weighed on the floor." onAdd={() => addRow('lines', blank.line())} addLabel="Add a line" canEdit={canEdit}>
           <Table className="table-fixed print:min-w-0 min-w-[1150px]">
             <TableHeader>
               <TableRow>
@@ -355,7 +402,7 @@ export function DayReportForm() {
             </TableHeader>
             <TableBody>
               {rep.lines.length === 0 && (
-                <TableRow><TableCell colSpan={12} className="py-8 text-center text-muted-foreground">No batch was started on this day. Add a line to write one in.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={12} className="py-8 text-center text-muted-foreground">{info.making?.length ? 'No batch is finished yet.' : 'No batch was made on this day. Add a line to write one in.'}</TableCell></TableRow>
               )}
               {rep.lines.map((l, i) => (
                 <TableRow key={i}>
@@ -377,7 +424,7 @@ export function DayReportForm() {
           </Table>
         </Section>
 
-        <Section id="summary" title="Summary" description="Worked out from the lines above: total qty = pouch qty × pouch weight; product loss = kettle output − total qty.">
+        <Section id="summary" title="Product loss" description="Worked out from the lines above: total qty = pouch qty × pouch weight; product loss = kettle output − total qty.">
           <Table className="table-fixed print:min-w-0 min-w-[760px]">
             <TableHeader>
               <TableRow>
@@ -486,25 +533,49 @@ export function DayReportForm() {
             </Table>
           </Section>
 
-          <Section id="power" title="Power consumption">
+          <Section id="power" title="Power consumption" description="Write the previous day's meter reading and today's. The units used are worked out.">
             <Table className="table-fixed">
               <TableHeader>
                 <TableRow>
-                  <TableHead className={cn(TH, 'pl-4 text-right')}>KWH</TableHead>
+                  <TableHead className={cn(TH, 'pl-4')}>Meter reading</TableHead>
+                  <TableHead className={cn(TH, 'text-right')}>KWH</TableHead>
                   <TableHead className={cn(TH, 'text-right')}>KVARH</TableHead>
                   <TableHead className={cn(TH, 'text-right')}>KVAH</TableHead>
                   <TableHead className={cn(TH, 'text-right')}>PF inst.</TableHead>
-                  <TableHead className={cn(TH, 'text-right')}>PF common</TableHead>
-                  <TableHead className={cn(TH, 'pr-4 text-right')}>Consumption / day</TableHead>
+                  <TableHead className={cn(TH, 'pr-4 text-right')}>PF common</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 <TableRow>
-                  {['kwh', 'kvarh', 'kvah', 'pfInst', 'pfCommon', 'perDay'].map((k, i) => (
-                    <TableCell key={k} className={cn(TD, i === 0 && 'pl-4', i === 5 && 'pr-4')}>
-                      <Cell label={k} type="number" value={rep.power?.[k]} readOnly={ro} onChange={(v) => set({ power: { ...rep.power, [k]: v } })} />
-                    </TableCell>
+                  <TableCell className={cn(TD, 'pl-4')}>
+                    <span className="font-medium">Previous day</span>
+                    {info.readOn && <span className="block text-xs text-muted-foreground print:hidden">last read on {formatDate(info.readOn)}</span>}
+                  </TableCell>
+                  {METERS.map(([, k, label]) => (
+                    <TableCell key={k} className={TD}><Cell label={`${label}, previous day`} type="number" value={rep.power?.[k]} readOnly={ro} onChange={(v) => setReading(k, v)} /></TableCell>
                   ))}
+                  <TableCell className={TD} colSpan={2} />
+                </TableRow>
+                <TableRow>
+                  <TableCell className={cn(TD, 'pl-4 font-medium')}>Today</TableCell>
+                  {METERS.map((m) => (
+                    <TableCell key={m[0]} className={TD}><Cell label={`${m[2]}, today`} type="number" value={rep.power?.[m[0]]} readOnly={ro} className={meterUsed(rep.power, m) < 0 && 'border-destructive'} onChange={(v) => setReading(m[0], v)} /></TableCell>
+                  ))}
+                  {[['pfInst', 'PF inst.'], ['pfCommon', 'PF common']].map(([k, label], i) => (
+                    <TableCell key={k} className={cn(TD, i === 1 && 'pr-4')}><Cell label={label} type="number" value={rep.power?.[k]} readOnly={ro} onChange={(v) => setReading(k, v)} /></TableCell>
+                  ))}
+                </TableRow>
+                <TableRow className="bg-muted/30 font-semibold hover:bg-muted/30">
+                  <TableCell className={cn(TD, 'pl-4')}>Used today</TableCell>
+                  {METERS.map((m) => {
+                    const used = meterUsed(rep.power, m);
+                    return (
+                      <TableCell key={m[0]} className={cn(TD, 'h-11 pr-3.5 text-right tabular-nums', used < 0 && 'text-destructive')}>
+                        {used === null ? '—' : used < 0 ? 'Less than before' : fmtQty(used)}
+                      </TableCell>
+                    );
+                  })}
+                  <TableCell className={TD} colSpan={2} />
                 </TableRow>
               </TableBody>
             </Table>
@@ -585,6 +656,7 @@ export function DayReportForm() {
 
       {canEdit && (
         <ActionBar note={dirty ? 'You have changes that are not saved yet.' : 'Times are hours:minutes, for example 6:30.'} className="print:hidden">
+          <Button type="button" variant="outline" disabled={busy} onClick={() => show(false)}>Back to the summary</Button>
           <Button type="button" disabled={busy} onClick={save}>
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             Save report

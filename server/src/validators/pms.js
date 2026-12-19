@@ -436,7 +436,7 @@ const pmsDayReportSchema = z.object({
   })).max(80),
   boiler: z.array(z.object({ start: hhmm, stop: hhmm, briquetKg: optNum(), operator: text(120) })).max(20),
   manpower: z.array(z.object({ section: text(120), count: optNum(), shift: text(40), activities: text(300) })).max(30),
-  power: z.object({ kwh: optNum(), kvarh: optNum(), kvah: optNum(), pfInst: optNum(), pfCommon: optNum(), perDay: optNum() }),
+  power: z.object({ prevKwh: optNum(), prevKvarh: optNum(), prevKvah: optNum(), kwh: optNum(), kvarh: optNum(), kvah: optNum(), pfInst: optNum(), pfCommon: optNum(), perDay: optNum() }),
   breakdowns: z.array(z.object({ shift: text(40), machine: text(120), hours: hhmm, details: text(300) })).max(30),
 });
 
@@ -472,7 +472,16 @@ const pmsPosQuery = idFilters('vendor');
 const pmsGrnsQuery = idFilters('po');
 const pmsSlipsQuery = idFilters('indent');
 
+// Clearing the trial entries: the word typed out, and the records added by
+// hand that go as well (none unless they are named).
+const idList = z.array(objectId).max(2000).default([]);
+const pmsTrialClearSchema = z.object({
+  confirm: z.literal('CLEAR', { errorMap: () => ({ message: 'Type CLEAR to clear the trial entries' }) }),
+  remove: z.object({ items: idList, vendors: idList, boms: idList, openings: idList }).default({}),
+});
+
 module.exports = {
+  pmsTrialClearSchema,
   pmsLedgerQuery, pmsVendorRatesQuery, pmsPosQuery, pmsGrnsQuery, pmsSlipsQuery,
   pmsDayReportSchema, pmsBatchReportSchema,
   pmsItemSchema, pmsItemBulkSchema, pmsVendorSchema, pmsVendorRateSchema,

@@ -941,7 +941,7 @@ export function BatchForm() {
                       <Choice id="batch-retort-pick" label="Retort" options={retorts} value={retort} onChange={(v) => { setRetort(v); setErrors((er) => ({ ...er, retort: undefined })); }} />
                     </div>
                   </Field>
-                  <Field label="Retort cycle no." htmlFor="batch-cycle" hint="As on the production report" className="col-span-2 sm:col-span-1">
+                  <Field label="Retort cycle no." htmlFor="batch-cycle" hint="Counted from 1 each day" className="col-span-2 sm:col-span-1">
                     <Input id="batch-cycle" className="h-11 sm:h-10" value={cycle} maxLength={20} autoComplete="off" onChange={(e) => setCycle(e.target.value)} />
                   </Field>
                 </>
@@ -1233,7 +1233,7 @@ export function BatchForm() {
         open={dialog === 'cancel'}
         onOpenChange={(v) => !v && setDialog('')}
         title={`Cancel batch ${doc.number}?`}
-        description={requested ? 'The request to the RM store is withdrawn. No stock moves, and the number is not used again.' : 'For a batch that was started here but not made. No stock moves, and the number is not used again.'}
+        description={requested ? 'The request to the RM store is withdrawn. No stock moves, and the number is not used again.' : 'For a batch that was started but not made. Its material goes back to the RM store, unless another batch has used some of it: then it stays on the production floor. The number is not used again.'}
         label="Why"
         confirmLabel="Cancel batch"
         variant="destructive"

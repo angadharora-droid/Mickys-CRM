@@ -54,7 +54,10 @@ const pmsDayReportSchema = new mongoose.Schema(
       type: [new mongoose.Schema({ section: str(), count: num, shift: str(40), activities: str(300) }, { _id: false })],
       default: [],
     },
+    // Meter readings: the previous day's and today's. What was used is the
+    // difference (user, 2026-12-19); perDay keeps it in KWH.
     power: {
+      prevKwh: num, prevKvarh: num, prevKvah: num,
       kwh: num, kvarh: num, kvah: num, pfInst: num, pfCommon: num, perDay: num,
     },
     breakdowns: {
