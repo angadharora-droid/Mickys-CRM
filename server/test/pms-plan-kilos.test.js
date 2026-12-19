@@ -95,14 +95,17 @@ test('a paste is cooked the working day before the recipe that uses it', async (
   assert.deepEqual(little.days.filter((d) => d.bomRoot === 'paste').map((d) => d.kg), [9]);
 });
 
-test('days set by hand stay; spreading an approved month keeps the days gone by', async (t) => {
+test('no day is filled by itself, days set by hand stay, and spreading an approved month keeps the days gone by', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: CLOCK });
   stubRecipes(t, [MAKHANI, WHITE]);
   const cook = await planner.kitchen();
   const mine = [{ date: '2026-12-21', bomRoot: 'white', kg: 300 }, { date: '2026-12-22', bomRoot: 'gone', kg: 100 }];
   const set = { month: '2026-12', status: 'draft', daysSet: true, days: [...mine], recipes: [recipe('white', 1000)] };
-  planner.placeDays(set, cook, 600);
+  planner.keepDays(set);
   assert.deepEqual(set.days, [mine[0]]);
+  const untouched = { ...set, daysSet: false, days: [] };
+  planner.keepDays(untouched);
+  assert.deepEqual(untouched.days, []);
 
   const running = {
     month: '2026-12', status: 'approved', daysSet: false, recipes: [recipe('white', 1000)],
@@ -125,4 +128,7 @@ test('only planning and management set a day, in kilos', async (t) => {
   }
   assert.equal((await app.request('planning', 'PUT', path, { rows: [{ bom: rows[0].bom, batches: 6 }] })).status, 400);
   assert.equal((await app.request('planning', 'PUT', path, { rows: [{ bom: rows[0].bom, kg: -5 }] })).status, 400);
+  const line = (toMake) => ({ products: [{ item: rows[0].bom, toMake }] });
+  assert.equal((await app.request('planning', 'PUT', '/plans/64b000000000000000000001', line(-4))).status, 400);
+  assert.equal((await app.request('production', 'PUT', '/plans/64b000000000000000000001', line(4))).status, 403);
 });

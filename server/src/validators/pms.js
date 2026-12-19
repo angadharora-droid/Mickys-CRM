@@ -369,14 +369,16 @@ const pmsCountRecountSchema = z.object({ note: text(300), lines: z.array(objectI
 
 // ---------- Monthly plan ----------
 const planMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
-// Blank kilos means "work it out from the demand".
+// What to make: blank is none. A line that does not say is left as it was.
+const planMake = z.preprocess((v) => (v === undefined ? undefined : v === '' || v === null ? null : Number(v)), z.number().min(0).max(100000000).nullable().optional());
+// Blank kilos means "work it out from what is to be made".
 const planKg = z.preprocess((v) => (v === '' || v === null || v === undefined ? null : Number(v)), z.number().min(0).max(10000000).nullable());
 const dayKg = num(z.number().min(0).max(1000000));
 const pmsPlanStartSchema = z.object({ month: planMonth, note: text(300) });
 const pmsPlanSaveSchema = z.object({
   note: z.string().trim().max(300).optional(),
   products: z
-    .array(z.object({ item: objectId, demand: optNum(z.number().min(0).max(100000000)), safety: optNum(z.number().min(0).max(100000000)) }))
+    .array(z.object({ item: objectId, toMake: planMake }))
     .max(3000)
     .optional(),
   recipes: z.array(z.object({ bom: objectId, kg: planKg })).max(500).optional(),

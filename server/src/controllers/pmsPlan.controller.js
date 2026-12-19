@@ -104,7 +104,11 @@ const listPlans = asyncHandler(async (req, res) => {
 async function loadPlan(id) {
   const doc = await PmsPlan.findById(id);
   if (!doc) throw ApiError.notFound('Plan not found');
-  return planner.inKilos(doc);
+  planner.inKilos(doc);
+  // A draft from when the system filled in what to make: it opens without
+  // those figures (user, 2026-12-19). Saved with the planner's next change.
+  if (doc.status === 'draft' && doc.products.some((p) => p.suggestedMake === null)) await planner.workOut(doc);
+  return doc;
 }
 
 async function respond(res, doc, user, message, status = 200) {
@@ -125,8 +129,8 @@ const getPlan = asyncHandler(async (req, res) => {
   await respond(res, await loadPlan(req.params.id), req.user);
 });
 
-// POST /api/pms/plans — start the plan for a month; the system fills in its
-// suggestion and the planner takes it from there.
+// POST /api/pms/plans — start the plan for a month: sales, orders, stock and a
+// suggestion to look at; what to make is empty until the planner fills it in.
 const startPlan = asyncHandler(async (req, res) => {
   const { month, note } = req.body;
   const now = planner.currentMonth();
@@ -168,7 +172,7 @@ const submitPlan = asyncHandler(async (req, res) => {
   await planner.workOut(doc, req.body);
   if (!(doc.totals.kg > 0)) {
     await doc.save();
-    throw ApiError.badRequest('There is nothing to make on this plan — enter the demand first');
+    throw ApiError.badRequest('There is nothing to make on this plan — fill in “To make” first');
   }
   doc.status = 'pending';
   doc.submittedBy = req.user._id;
@@ -277,9 +281,9 @@ function assertDaysOpen(doc) {
   }
 }
 
-// POST /api/pms/plans/:id/spread — the kilos spread over the working days
-// again, in place of the days set by hand. Allowed on an approved plan too: the
-// month's quantities are fixed, the days are not.
+// POST /api/pms/plans/:id/spread — the planner asks for the kilos to be spread
+// over the working days, in place of the days as they stand. Allowed on an
+// approved plan too: the month's quantities are fixed, the days are not.
 const spreadPlan = asyncHandler(async (req, res) => {
   const doc = await loadPlan(req.params.id);
   assertDaysOpen(doc);

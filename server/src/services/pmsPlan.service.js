@@ -271,7 +271,7 @@ async function kitchen() {
  */
 async function workOut(plan, edits = {}) {
   inKilos(plan);
-  const [items, cook, setting] = await Promise.all([
+  const [items, cook] = await Promise.all([
     // Pouches only: a box can hold any pouches, mixed (user, 2026-12-10), so
     // boxes are not planned product by product. Pouch stock counts both the
     // SFG store (loose) and the FG store (packed).
@@ -280,7 +280,6 @@ async function workOut(plan, edits = {}) {
       .sort({ name: 1 })
       .lean(),
     kitchen(),
-    Setting.getGlobal(),
   ]);
   const { makerOf, itemOf } = cook;
   const months = historyMonthsFor(plan.month);
@@ -294,34 +293,28 @@ async function workOut(plan, edits = {}) {
   for (const b of held) inStore.set(b.item, round3((inStore.get(b.item) || 0) + b.qty));
 
   const prev = new Map((plan.products || []).map((p) => [String(p.item), p]));
+  const isOlder = (p) => Boolean(p) && (p.suggestedMake === null || p.suggestedMake === undefined);
+  // The days of an older plan that had been sent are days somebody stood by.
+  if (plan.submittedAt && plan.days?.length && (plan.products || []).some(isOlder)) plan.daysSet = true;
   const typed = new Map((edits.products || []).map((e) => [String(e.item), e]));
   const warnings = [];
 
-  // ---- Step 1: demand, and what each item must end the month with ----
+  // ---- Step 1: demand, what to keep, and what the planner typed to make ----
   const lines = items.map((item) => {
     const id = String(item._id);
     const history = sold.get(id) || months.map(() => 0);
     const avgQty = Math.round(history.reduce((s, q) => s + q, 0) / months.length);
     const openQty = whole(open.get(id));
     const suggested = avgQty + openQty;
-    const keep = whole(item.minLevel);
     const before = prev.get(id);
     const edit = typed.get(id);
 
-    let demandSet = Boolean(before?.demandSet);
-    let demand = demandSet ? before.demand : suggested;
-    if (edit && edit.demand !== undefined) {
-      const sent = Math.round(edit.demand);
-      demandSet = sent !== (before ? before.suggested : suggested);
-      demand = demandSet ? sent : suggested;
-    }
-    let safetySet = Boolean(before?.safetySet);
-    let safety = safetySet ? before.safety : keep;
-    if (edit && edit.safety !== undefined) {
-      const sent = Math.round(edit.safety);
-      safetySet = sent !== keep;
-      safety = sent;
-    }
+    // Only the planner decides what to make: the suggestion is shown, never
+    // filled in (user, 2026-12-19). On older drafts it was: such a figure stays
+    // only where somebody typed what is behind it, or had sent the plan.
+    const filledIn = isOlder(before) && !(before.demandSet || before.safetySet || plan.submittedAt);
+    let toMake = before && !filledIn ? before.toMake : 0;
+    if (edit && edit.toMake !== undefined) toMake = Math.round(edit.toMake || 0);
     return {
       item: item._id,
       type: item.type,
@@ -329,9 +322,9 @@ async function workOut(plan, edits = {}) {
       unitsPerPack: item.type === 'fg' ? item.unitsPerPack || 0 : 0,
       packGrams: item.type === 'sfg' ? item.packGrams || 0 : 0,
       bomRoot: makerOf.get(id)?.rootId || null,
-      history, avgQty, openQty, suggested, demand, demandSet, safety, safetySet,
+      history, avgQty, openQty, suggested, demand: suggested, safety: whole(item.minLevel),
       stock: inStore.get(id) || 0,
-      forPacking: 0, forCooking: 0, toMake: 0, planned: 0,
+      forPacking: 0, forCooking: 0, toMake, suggestedMake: 0, planned: 0,
       _item: item,
     };
   });
@@ -348,7 +341,7 @@ async function workOut(plan, edits = {}) {
   };
   const toFill = (l) => {
     l.forCooking = whole(pouchesFor.get(String(l.item)));
-    l.toMake = whole(l.demand + l.safety + l.forPacking + l.forCooking - l.stock);
+    l.suggestedMake = whole(l.demand + l.safety + l.forPacking + l.forCooking - l.stock);
   };
   const looseIds = [...makerOf.keys()].filter((id) => itemOf.get(id) && itemOf.get(id).type !== 'sfg');
   const looseAt = await availability(looseIds);
@@ -416,6 +409,8 @@ async function workOut(plan, edits = {}) {
 
   for (const l of lines) {
     if (!l.bomRoot) toFill(l);
+    const lacking = whole(l.forCooking - l.stock - l.toMake);
+    if (lacking > 0) warnings.push(`Other recipes on this plan use ${l.forCooking} ${l._item.unit} of ${l._item.name} — ${lacking} more must be made than is filled in`);
     if (!l.toMake) continue;
     if (!l.bomRoot) warnings.push(`No approved recipe fills ${l._item.name} — its ${l.toMake} ${l._item.unit} are not on the plan`);
     else if (!(l.packGrams > 0)) warnings.push(`${l._item.name} has no pouch weight on its item card — its kilos cannot be worked out`);
@@ -464,8 +459,18 @@ async function workOut(plan, edits = {}) {
     toBuyValue: round2(materials.reduce((s, m) => s + m.value, 0)),
   };
   plan.computedAt = new Date();
-  placeDays(plan, cook, setting.pms.maxCookKg);
+  keepDays(plan);
   return plan;
+}
+
+/**
+ * The days as the planner set them, bar recipes that have left the plan.
+ * Nothing is put on a day by itself (user, 2026-12-19): the planner does, or
+ * asks for the month to be spread.
+ */
+function keepDays(plan) {
+  const onPlan = new Set(plan.recipes.map((r) => String(r.bomRoot)));
+  plan.days = plan.daysSet ? plan.days.filter((d) => onPlan.has(String(d.bomRoot)) && d.kg > 0) : [];
 }
 
 /** A cook that is one of several is put at a round figure: 450 kg, not 427. */
@@ -481,8 +486,8 @@ const weekOf = (day) => {
 };
 
 /**
- * Day targets, in kilos. Until the planner sets a day by hand the month is
- * spread over the working days left in it (Sundays off):
+ * The month's kilos spread over the working days left in it (Sundays off), when
+ * the planner asks for it:
  *
  *  - a product is cooked as few times as it can be — its kilos over the most
  *    cooked of one product in a day (Plant Settings) — spaced through the
@@ -491,16 +496,11 @@ const weekOf = (day) => {
  *    day before the first of it (or that day, at the very start); a few kilos
  *    are cooked with the week before.
  *
- * Once a day is set by hand the days are kept as they are, bar recipes that
- * have left the plan. On an approved plan the days gone by are what the floor
- * worked to: they stay, and only the kilos they did not take are spread.
+ * On an approved plan the days gone by are what the floor worked to: they
+ * stay, and only the kilos they did not take are spread.
  */
 function placeDays(plan, cook, maxCookKg = 0) {
   const onPlan = new Map(plan.recipes.map((r) => [String(r.bomRoot), r]));
-  if (plan.daysSet) {
-    plan.days = plan.days.filter((d) => onPlan.has(String(d.bomRoot)) && d.kg > 0);
-    return;
-  }
   const from = plan.month === currentMonth() ? today() : `${plan.month}-01`;
   const gone = plan.status === 'approved' ? plan.days.filter((d) => d.date < from && onPlan.has(String(d.bomRoot))) : [];
   const toPlace = (r) => round3(Math.max(0, r.kg - sumKg(gone.filter((d) => String(d.bomRoot) === String(r.bomRoot)), (d) => d.kg)));
@@ -596,11 +596,11 @@ function placeDays(plan, cook, maxCookKg = 0) {
   plan.days = days.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/** The days spread out by the system again, on a plan already worked out. */
+/** The days spread out by the system because the planner asked: from then on they are the planner's. */
 async function spreadDays(plan) {
   const [cook, setting] = await Promise.all([kitchen(), Setting.getGlobal()]);
-  plan.daysSet = false;
   placeDays(plan, cook, setting.pms.maxCookKg);
+  plan.daysSet = true;
 }
 
 /**
@@ -914,6 +914,6 @@ async function dayBoard(day = today()) {
 
 module.exports = {
   monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor,
-  workOut, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
+  workOut, keepDays, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
   materialNeed, materialFor, needForRange, dayBoard, availability,
 };

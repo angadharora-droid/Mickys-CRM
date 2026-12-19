@@ -31,7 +31,7 @@ const GOOD_ALERT = 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:borde
 // Starting a plan
 // ---------------------------------------------------------------------------
 
-/** Pick the month; the system fills in its suggestion and the planner takes it from there. */
+/** Pick the month. The plan opens with the figures to look at; what to make is for the planner to fill in. */
 function StartPlanDialog({ open, onOpenChange, months, preset }) {
   const navigate = useNavigate();
   const [month, setMonth] = useState('');
@@ -69,7 +69,7 @@ function StartPlanDialog({ open, onOpenChange, months, preset }) {
         <DialogHeader>
           <DialogTitle>Plan a month</DialogTitle>
           <DialogDescription>
-            The plan opens filled in: demand from the last three months of sales plus the open orders, less what is in the stores. You correct the demand, the rest is worked out.
+            It opens with the sales of the last three months, the open orders and the stock of each item. You fill in what to make; the kilos and the material follow from that.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="space-y-4">
@@ -231,14 +231,6 @@ function StepHead({ n, title, children, aside }) {
   );
 }
 
-/** A small whole-number box for the tables (demand, stock to keep). */
-const QtyBox = ({ className, ...props }) => (
-  <Input
-    type="number" inputMode="numeric" min="0" step="1" onWheel={(e) => e.currentTarget.blur()}
-    className={cn('h-10 w-24 text-right tabular-nums', className)} {...props}
-  />
-);
-
 /** A long list scrolls inside its step, its headings staying put, so the next step is not a page away. */
 const LONG_TABLE = 'border-t [&>div]:max-h-[30rem] [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-muted';
 
@@ -246,14 +238,28 @@ const dash = <span className="text-muted-foreground">—</span>;
 /** Pouches as the kilos in them. */
 const inKg = (p, qty) => (p.packGrams > 0 ? Math.round((qty * p.packGrams) / 100) / 10 : 0);
 
-/** What an item must end up as: "892 pouch", the kilos in it, and what pulls it. */
-function ToMake({ p, stale }) {
+/**
+ * How much of an item to make: the one figure the planner types here, in
+ * pouches, with the kilos in it. The suggestion (demand + to keep − in stock)
+ * is only shown: the planner decides (user, 2026-12-19), and blank is none.
+ */
+function ToMake({ p, value, onChange, stale }) {
+  const typing = Boolean(onChange);
+  const qty = typing ? Number(value) || 0 : p.toMake;
   return (
-    <div className={cn('whitespace-nowrap text-right', stale && 'opacity-40')}>
-      <p className={cn('font-semibold tabular-nums', !p.toMake && 'font-normal text-muted-foreground')}>{p.toMake ? fmtQty(p.toMake, p.item?.unit) : '—'}</p>
-      {p.toMake > 0 && p.packGrams > 0 && <p className="text-xs tabular-nums text-muted-foreground">{fmtQty(inKg(p, p.toMake), 'kg')}</p>}
-      {p.planned > 0 && p.planned !== p.toMake && <p className="text-xs tabular-nums text-muted-foreground">the kilos below give {fmtQty(p.planned)}</p>}
-      {p.forCooking > 0 && <p className="text-xs text-muted-foreground">incl. {fmtQty(p.forCooking)} for other recipes</p>}
+    <div className="whitespace-nowrap text-right">
+      {typing ? (
+        <NumberField
+          id={`pm-${p.item._id}`} unit={p.item.unit} step="1" inputMode="numeric" className="ml-auto w-36 font-semibold"
+          aria-label={`${p.item.name} to make`} value={value ?? ''} onChange={onChange}
+        />
+      ) : (
+        <p className={cn('font-semibold tabular-nums', !qty && 'font-normal text-muted-foreground')}>{qty ? fmtQty(qty, p.item?.unit) : '—'}</p>
+      )}
+      {qty > 0 && p.packGrams > 0 && <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{fmtQty(inKg(p, qty), 'kg')}</p>}
+      {p.suggestedMake > 0 && qty !== p.suggestedMake && <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">suggested {fmtQty(p.suggestedMake)}</p>}
+      {!stale && p.planned > 0 && p.planned !== p.toMake && <p className="text-xs tabular-nums text-muted-foreground">the kilos below give {fmtQty(p.planned)}</p>}
+      {p.forCooking > 0 && <p className="text-xs text-muted-foreground">other recipes use {fmtQty(p.forCooking)}</p>}
     </div>
   );
 }
@@ -271,8 +277,7 @@ export function PlanView() {
   const [doc, setDoc] = useState(null);
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [demand, setDemand] = useState({});
-  const [safety, setSafety] = useState({});
+  const [make, setMake] = useState({});
   const [kilos, setKilos] = useState({});
   const [dirty, setDirty] = useState(false);
   const [dayDirty, setDayDirty] = useState(false);
@@ -288,8 +293,8 @@ export function PlanView() {
     const d = payload.data;
     setDoc(d);
     setMeta(payload.meta);
-    setDemand(Object.fromEntries(d.products.map((p) => [p.item?._id, String(p.demand)])));
-    setSafety(Object.fromEntries(d.products.map((p) => [p.item?._id, String(p.safety)])));
+    // Nothing to make is an empty box, not a 0 to rub out first.
+    setMake(Object.fromEntries(d.products.map((p) => [p.item?._id, p.toMake > 0 ? String(p.toMake) : ''])));
     setKilos(Object.fromEntries(d.recipes.map((r) => [r.bomRoot, String(r.kg)])));
     setDirty(false);
   }, []);
@@ -320,8 +325,8 @@ export function PlanView() {
   const showCost = Boolean(meta?.showCost);
 
   const body = () => ({
-    products: doc.products.filter((p) => p.item).map((p) => ({ item: p.item._id, demand: demand[p.item._id], safety: safety[p.item._id] })),
-    // An emptied box means "work it out".
+    products: doc.products.filter((p) => p.item).map((p) => ({ item: p.item._id, toMake: make[p.item._id] ?? '' })),
+    // An emptied kilos box means "work it out from what is to be made".
     recipes: doc.recipes.map((r) => ({ bom: r.bomRoot, kg: String(kilos[r.bomRoot] ?? '').trim() === '' ? null : kilos[r.bomRoot] })),
   });
 
@@ -373,7 +378,14 @@ export function PlanView() {
     );
   }
 
-  const recipes = doc.recipes.filter((r) => allRecipes || r.kg > 0 || r.kgNeeded > 0 || r.kgSet);
+  /** The kilos the figures typed in "To make" come to, before the server has worked them out. */
+  const kilosFor = (r) => {
+    const more = products.filter((p) => p.item && p.bomRoot === r.bomRoot)
+      .reduce((s, p) => s + (((Number(make[p.item._id]) || 0) - p.toMake) * p.packGrams) / 1000, 0);
+    return Math.max(0, Math.ceil((r.kgNeeded + more) / (1 - Math.min(r.expectedWastagePct || 0, 99) / 100) - 1e-6));
+  };
+  const onDays = (root) => doc.days.filter((d) => d.bomRoot === root);
+  const recipes = doc.recipes.filter((r) => allRecipes || r.kg > 0 || r.kgNeeded > 0 || r.kgSet || (dirty && kilosFor(r) > 0) || (!dirty && onDays(r.bomRoot).length > 0));
   const hiddenRecipes = doc.recipes.length - recipes.length;
   const planned = doc.recipes.filter((r) => r.kg > 0);
   const toBuy = doc.materials.filter((m) => m.toBuy > 0);
@@ -383,11 +395,16 @@ export function PlanView() {
   const showMade = Object.keys(progress.recipes).length > 0;
   const anyQc = doc.materials.some((m) => m.inQc > 0);
   const forOthers = planned.some((r) => r.forCookingKg > 0);
-  const onDays = (root) => doc.days.filter((d) => d.bomRoot === root);
   const unplaced = planned.filter((r) => r.kg - onDays(r.bomRoot).reduce((s, d) => s + d.kg, 0) > 0.1);
 
-  const setQty = (setter) => (key) => (e) => {
-    setter((m) => ({ ...m, [key]: e.target.value }));
+  const typeKilos = (root) => (e) => {
+    setKilos((m) => ({ ...m, [root]: e.target.value }));
+    setDirty(true);
+  };
+  // The kilos follow what is to be made, also where they were typed before.
+  const typeMake = (p) => (e) => {
+    setMake((m) => ({ ...m, [p.item._id]: e.target.value }));
+    if (p.bomRoot) setKilos((m) => ({ ...m, [p.bomRoot]: '' }));
     setDirty(true);
   };
   const workOut = (
@@ -399,13 +416,13 @@ export function PlanView() {
     <Card className="mb-4 overflow-hidden">
       <StepHead n={editable ? 4 : null} title="Which day each is cooked"
         aside={canSet && planned.length > 0 ? (
-          <Button variant="outline" size="sm" className="h-10 shrink-0" disabled={Boolean(busy) || dirty} onClick={() => (doc.daysSet ? setDialog('spread') : onSpread())}>
-            {busy === 'spread' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />} Spread the days again
+          <Button variant="outline" size="sm" className="h-10 shrink-0" disabled={Boolean(busy) || dirty} onClick={() => (doc.days.length ? setDialog('spread') : onSpread())}>
+            {busy === 'spread' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />} {doc.days.length ? 'Spread the days again' : 'Spread the days for me'}
           </Button>
         ) : null}
       >
         Press a day to see what is planned on it{canSet ? ' and change it' : ''}; press a week for its weekly plan.
-        {!doc.daysSet && planned.length > 0 && ` Spread by the system over the working days${meta?.maxCookKg > 0 ? `, at most ${fmtQty(meta.maxCookKg, 'kg')} of one product in a day` : ', each product in one go'}.`}
+        {canSet && planned.length > 0 && doc.days.length === 0 && ' Nothing is on a day until you put it there, or ask for the days to be spread for you.'}
         {meta?.feedsDayEnd && status === 'approved' ? ` These show on the Day End Report as planned production${doc.fedDays ? ` (${plural(doc.fedDays, 'figure')} written)` : ''}.` : ''}
       </StepHead>
       <CardContent className={cn('p-0', dirty && 'opacity-40')}>
@@ -520,10 +537,10 @@ export function PlanView() {
 
           {!editable && calendarCard}
 
-          {/* ---- Step 1: demand ---- */}
+          {/* ---- Step 1: what to make ---- */}
           <Card className="mb-4">
-            <StepHead n={1} title="What we will sell, and what to keep">
-              Demand is the average of {doc.historyLabels.join(', ')} plus the open orders{editable ? ' — correct it where you know better' : ''}. To make = demand + to keep − in stock.
+            <StepHead n={1} title="What to make">
+              {editable ? 'Fill in “To make” for what you want made; an empty box is none. The suggestion under it is only a help: ' : 'The suggestion is '}demand (the average of {doc.historyLabels.join(', ')} plus the open orders) + to keep − in stock.
             </StepHead>
             <CardContent className="p-0">
               <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3 sm:px-6">
@@ -539,7 +556,7 @@ export function PlanView() {
               </div>
               {shown.length === 0 ? (
                 <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">
-                  {products.length === 0 ? 'No SFG item is in use yet — add them under Items first.' : search.trim() ? 'No item matches your search.' : show === 'live' ? 'Nothing has sold and nothing is in stock. Open “All items” to type a demand.' : 'Nothing needs making: the stores hold what the demand asks for.'}
+                  {products.length === 0 ? 'No SFG item is in use yet — add them under Items first.' : search.trim() ? 'No item matches your search.' : show === 'live' ? 'Nothing has sold and nothing is in stock. Open “All items” to fill in what to make.' : editable ? 'Nothing is filled in yet. Open “Selling or in stock” or “All items” and fill in “To make”.' : 'Nothing is to be made.'}
                 </p>
               ) : (
                 <div className={LONG_TABLE}>
@@ -569,28 +586,10 @@ export function PlanView() {
                             {p.history.map((q, i) => <TableCell key={i} className="hidden text-right tabular-nums text-muted-foreground xl:table-cell">{fmtQty(q)}</TableCell>)}
                             <TableCell className="text-right tabular-nums">{fmtQty(p.avgQty)}</TableCell>
                             <TableCell className="text-right tabular-nums">{p.openQty ? fmtQty(p.openQty) : dash}</TableCell>
-                            <TableCell className="text-right">
-                              {editable ? (
-                                <div className="flex flex-col items-end">
-                                  <QtyBox id={`pd-${key}`} value={demand[key] ?? ''} aria-label={`Demand for ${p.item.name}`} onChange={setQty(setDemand)(key)} />
-                                  {Number(demand[key]) !== p.suggested && <span className="mt-0.5 text-xs text-muted-foreground">suggested {fmtQty(p.suggested)}</span>}
-                                </div>
-                              ) : (
-                                <>
-                                  <span className="font-medium tabular-nums">{fmtQty(p.demand)}</span>
-                                  {p.demandSet && <span className="block text-xs text-muted-foreground">suggested {fmtQty(p.suggested)}</span>}
-                                </>
-                              )}
-                            </TableCell>
+                            <TableCell className="text-right tabular-nums">{fmtQty(p.demand)}</TableCell>
                             <TableCell className="text-right tabular-nums">{fmtQty(p.stock)}</TableCell>
-                            <TableCell className="text-right">
-                              {editable ? (
-                                <div className="flex justify-end"><QtyBox className="w-20" value={safety[key] ?? ''} aria-label={`Stock to keep of ${p.item.name}`} onChange={setQty(setSafety)(key)} /></div>
-                              ) : (
-                                <span className="tabular-nums">{p.safety ? fmtQty(p.safety) : dash}</span>
-                              )}
-                            </TableCell>
-                            <TableCell><ToMake p={p} stale={dirty} /></TableCell>
+                            <TableCell className="text-right tabular-nums">{p.safety ? fmtQty(p.safety) : dash}</TableCell>
+                            <TableCell><ToMake p={p} value={make[key]} onChange={editable ? typeMake(p) : undefined} stale={dirty} /></TableCell>
                             {showMade && <TableCell className="text-right tabular-nums">{progress.products[key] ? fmtQty(progress.products[key], p.item.unit) : dash}</TableCell>}
                           </TableRow>
                         );
@@ -614,7 +613,7 @@ export function PlanView() {
             <CardContent className="p-0">
               {recipes.length === 0 ? (
                 <p className="border-t px-6 py-8 text-center text-sm text-muted-foreground">
-                  {doc.recipes.length === 0 ? 'No recipe is approved yet — the plan cannot work out the kilos without one.' : 'Nothing needs cooking: the stores already hold what the demand asks for.'}
+                  {doc.recipes.length === 0 ? 'No recipe is approved yet — the plan cannot work out the kilos without one.' : 'Nothing to cook until “To make” is filled in above.'}
                 </p>
               ) : (
                 <div className="border-t">
@@ -648,8 +647,8 @@ export function PlanView() {
                             <TableCell className="text-right">
                               {editable ? (
                                 <>
-                                  <NumberField id={`pk-${r.bomRoot}`} unit="kg" aria-label={`Kilos of ${r.name} to cook`} value={kilos[r.bomRoot] ?? ''} placeholder={String(r.suggestedKg)} onChange={setQty(setKilos)(r.bomRoot)} />
-                                  {Number(kilos[r.bomRoot] || r.suggestedKg) !== r.suggestedKg && <span className="mt-0.5 block text-xs text-muted-foreground">suggested {fmtQty(r.suggestedKg, 'kg')}</span>}
+                                  <NumberField id={`pk-${r.bomRoot}`} unit="kg" aria-label={`Kilos of ${r.name} to cook`} value={kilos[r.bomRoot] ?? ''} placeholder={String(kilosFor(r))} onChange={typeKilos(r.bomRoot)} />
+                                  {String(kilos[r.bomRoot] ?? '').trim() !== '' && Number(kilos[r.bomRoot]) !== kilosFor(r) && <span className="mt-0.5 block text-xs text-muted-foreground">suggested {fmtQty(kilosFor(r), 'kg')}</span>}
                                 </>
                               ) : (
                                 <>
@@ -668,7 +667,7 @@ export function PlanView() {
                                   ))}
                                 </span>
                               ) : r.kg > 0 ? <span className="text-amber-700 dark:text-amber-400">No day yet</span> : dash}
-                              {r.kg > 0 && over > 0.1 && <span className="mt-0.5 block text-xs text-amber-700 dark:text-amber-400">The days add up to {fmtQty(over, 'kg')} more than this</span>}
+                              {over > 0.1 && <span className="mt-0.5 block text-xs text-amber-700 dark:text-amber-400">The days add up to {fmtQty(over, 'kg')} more than this</span>}
                             </TableCell>
                             {showMade && (
                               <TableCell className="text-right tabular-nums">
@@ -779,7 +778,7 @@ export function PlanView() {
       />
       <ConfirmDialog
         open={dialog === 'spread'} onOpenChange={(v) => !v && setDialog('')} title="Spread the days again?"
-        description="The days you set by hand are replaced by the system's own spread over the working days that are left." confirmLabel="Spread again" variant="default"
+        description="The days as they stand are replaced: the system spreads the kilos over the working days that are left." confirmLabel="Spread again" variant="default"
         loading={busy === 'spread'} onConfirm={onSpread}
       />
       <ConfirmDialog
@@ -790,7 +789,7 @@ export function PlanView() {
       <ConfirmDialog
         open={dialog === 'approve'} onOpenChange={(v) => !v && setDialog('')} title={`Approve the plan for ${doc.monthLabel}?`}
         description={
-          `${fmtQty(doc.totals.kg, 'kg')} to cook across ${plural(planned.length, 'product')}. ` +
+          `${fmtQty(doc.totals.kg, 'kg')} to cook across ${plural(planned.length, 'product')}. ${unplaced.length > 0 ? 'Some of it is not on a day yet; planning can do that after. ' : ''}` +
           (toBuy.length
             ? `An indent for ${plural(toBuy.length, 'item')}${showCost && doc.totals.toBuyValue > 0 ? ` (about ${fmtMoney(doc.totals.toBuyValue)})` : ''} goes to purchase at once.`
             : 'Nothing needs buying, so no indent is raised.')

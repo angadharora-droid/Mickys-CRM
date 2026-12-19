@@ -5,10 +5,11 @@ const mongoose = require('mongoose');
  * that follows. It answers three questions in order:
  *
  *   what will we sell      demand per saleable item — the average of the last
- *                          three months plus the open orders, edited by the
- *                          planner
- *   what must we make      demand + what to keep, less what is in the store →
- *                          pouches to fill → kilos of each recipe to cook
+ *                          three months plus the open orders
+ *   what must we make      the planner decides and types it (user, 2026-12-19);
+ *                          demand + what to keep, less what is in the store, is
+ *                          shown beside it as a suggestion and never filled in
+ *                          → pouches to fill → kilos of each recipe to cook
  *   what must we buy       the recipes give the raw and packing material those
  *                          kilos need; less what is in the plant and already
  *                          on its way → the indent to purchase
@@ -47,10 +48,10 @@ const productSchema = new mongoose.Schema(
     avgQty: { type: Number, default: 0 },
     openQty: { type: Number, default: 0 }, // on sales orders not yet dispatched
     suggested: { type: Number, default: 0 }, // avgQty + openQty
-    demand: { type: Number, default: 0 }, // what the planner settled on
-    demandSet: { type: Boolean, default: false }, // typed by the planner, not the suggestion
-    safety: { type: Number, default: 0 }, // to keep in the store at the end
-    safetySet: { type: Boolean, default: false },
+    demand: { type: Number, default: 0 }, // the same; typed over on older plans
+    demandSet: { type: Boolean, default: false }, // older plans: typed by the planner
+    safety: { type: Number, default: 0 }, // to keep in the store at the end: the item's minimum level
+    safetySet: { type: Boolean, default: false }, // older plans: typed by the planner
     stock: { type: Number, default: 0 }, // in its own store when worked out
     // SFG: pouches that will go into boxes this month.
     forPacking: { type: Number, default: 0 },
@@ -58,6 +59,7 @@ const productSchema = new mongoose.Schema(
     forCooking: { type: Number, default: 0 },
     // SFG: pouches to fill. FG: boxes to pack.
     toMake: { type: Number, default: 0 },
+    suggestedMake: { type: Number, default: null }, // null on older plans, where toMake was filled in by the system
     // SFG: good pouches the planned kilos are expected to give (whole kilos
     // are cooked, so this is toMake or a little over).
     planned: { type: Number, default: 0 },

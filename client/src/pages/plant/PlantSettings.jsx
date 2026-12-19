@@ -311,7 +311,7 @@ export default function PlantSettings() {
         <CardContent className="space-y-4">
           <Field
             className="sm:max-w-sm" label="Most kilos of one product cooked in a day" htmlFor="pms-maxCookKg" error={errors.maxCookKg}
-            hint="0 = no limit: what the month needs of a product is cooked in one go, on one day. With a limit, the system puts bigger quantities on several days."
+            hint="Used when planning asks for the days to be spread. 0 = no limit: each product goes on one day, in one go."
           >
             <NumberField id="pms-maxCookKg" unit="kg" value={form.maxCookKg} onChange={set('maxCookKg')} disabled={off} aria-invalid={Boolean(errors.maxCookKg)} />
           </Field>
