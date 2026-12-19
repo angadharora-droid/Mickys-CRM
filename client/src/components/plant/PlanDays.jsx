@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Chip, NumberField } from '@/components/plant/PlantBits';
 import LoadError from '@/components/plant/LoadError';
-import { ArrowRight, Check, ChevronLeft, ChevronRight, Clock, Flame, Loader2, Plus, TriangleAlert, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Clock, Flame, Loader2, Plus, TriangleAlert, Wand2, X } from 'lucide-react';
 
 /**
  * The days of a monthly plan, in kilos (user, 2026-12-19): the month as a
@@ -28,14 +28,15 @@ const dayText = (day, opts) => utc(day).toLocaleDateString('en-IN', { timeZone: 
 export const addDays = (day, n) => new Date(utc(day).getTime() + n * 86400000).toISOString().slice(0, 10);
 export const mondayOf = (day) => addDays(day, -((utc(day).getUTCDay() + 6) % 7));
 const weekDays = (day) => Array.from({ length: 7 }, (_, i) => addDays(mondayOf(day), i));
-const longDay = (day) => dayText(day, { weekday: 'long', day: 'numeric', month: 'long' });
-const shortDay = (day) => dayText(day, { day: 'numeric', month: 'short' });
+export const longDay = (day) => dayText(day, { weekday: 'long', day: 'numeric', month: 'long' });
+export const shortDay = (day) => dayText(day, { day: 'numeric', month: 'short' });
 
-/** The day a plan opens on: today in the running month, else its first working day. */
+/** The day a plan opens on: today in the running month, else the first day something is cooked, else its first working day. */
 export function openingDay(doc, today) {
   const days = doc.calendar.map((c) => c.date);
   if (days.includes(today)) return today;
-  return doc.calendar.find((c) => !c.off)?.date || days[0];
+  const cooked = doc.days.map((d) => d.date).sort()[0];
+  return cooked || doc.calendar.find((c) => !c.off)?.date || days[0];
 }
 
 /** Everything on a day: what is planned, and what the floor started without a plan. */
@@ -51,13 +52,14 @@ function rowsOf(doc, date) {
   return rows.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** Each product's kilos, the days that hold them, and how many no day holds yet; below nothing where the days hold more. */
+export const standing = (doc) =>
+  doc.recipes.map((r) => {
+    const days = doc.days.filter((d) => d.bomRoot === r.bomRoot);
+    return { root: r.bomRoot, name: r.name, kg: r.kg, days, left: r3(r.kg - sum(days, (d) => d.kg)), forOthers: r.forCookingKg > 0 };
+  });
 /** The kilos of each product the days do not hold yet, biggest first. */
-function toPlace(doc) {
-  return doc.recipes
-    .map((r) => ({ root: r.bomRoot, name: r.name, kg: r.kg, left: r3(r.kg - sum(doc.days.filter((d) => d.bomRoot === r.bomRoot), (d) => d.kg)) }))
-    .filter((r) => r.left > 0.1)
-    .sort((a, b) => b.left - a.left);
-}
+const toPlace = (doc) => standing(doc).filter((r) => r.left > 0.1).sort((a, b) => b.left - a.left);
 
 /** How a planned product stands: made, on the floor, or missed. Nothing for a day still to come. */
 function StandChip({ row, past }) {
@@ -90,8 +92,11 @@ function ToPlaceList({ list, action }) {
 // The month
 // ---------------------------------------------------------------------------
 
-/** The month as a calendar: the products and kilos of each day, the total of each week. */
-export function MonthCalendar({ doc, meta, onDay, onWeek }) {
+/**
+ * The month as a calendar: the products and kilos of each day, the total of
+ * each week. While a product is picked, pressing a day puts it there.
+ */
+export function MonthCalendar({ doc, meta, onDay, onWeek, picked = '', onPut }) {
   const today = meta?.today;
   const weeks = useMemo(() => {
     const starts = [...new Set(doc.calendar.map((c) => mondayOf(c.date)))];
@@ -100,10 +105,10 @@ export function MonthCalendar({ doc, meta, onDay, onWeek }) {
   const inMonth = new Map(doc.calendar.map((c) => [c.date, c]));
   return (
     <div className="overflow-x-auto border-t">
-      <table className="w-full min-w-[56rem] table-fixed border-collapse text-sm">
+      <table className="w-full min-w-[46rem] table-fixed border-collapse text-sm">
         <thead>
           <tr className="bg-muted/50 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            <th scope="col" className="w-24 px-3 py-2 text-left">Week</th>
+            <th scope="col" className="w-20 px-2 py-2 text-left">Week</th>
             {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => <th key={d} scope="col" className="px-2 py-2 text-left">{d}</th>)}
           </tr>
         </thead>
@@ -114,7 +119,7 @@ export function MonthCalendar({ doc, meta, onDay, onWeek }) {
             return (
               <tr key={days[0]} className="border-t">
                 <th scope="row" className="border-r bg-muted/20 p-0 text-left align-top font-normal">
-                  <button type="button" onClick={() => onWeek(own[0])} className="block h-full w-full px-3 py-2 text-left hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+                  <button type="button" onClick={() => onWeek(own[0])} className="block h-full w-full px-2 py-2 text-left hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
                     <span className="block text-xs text-muted-foreground">{shortDay(own[0])} –<br />{shortDay(own[own.length - 1])}</span>
                     <span className="mt-1 block font-semibold tabular-nums">{total > 0 ? kgText(total) : '—'}</span>
                   </button>
@@ -124,11 +129,17 @@ export function MonthCalendar({ doc, meta, onDay, onWeek }) {
                   if (!c) return <td key={date} className="border-r bg-muted/30 last:border-r-0" />;
                   const rows = rowsOf(doc, date);
                   const kg = sum(rows, (r) => r.kg);
+                  const gone = date < today;
+                  const planned = rows.length ? `${plural(rows.length, 'product')}, ${kgText(kg)}` : 'nothing planned';
                   return (
                     <td key={date} className={cn('border-r p-0 align-top last:border-r-0', c.off && 'bg-muted/40', date === today && 'bg-primary/5')}>
                       <button
-                        type="button" onClick={() => onDay(date)} aria-label={`${longDay(date)} — ${rows.length ? `${plural(rows.length, 'product')}, ${kgText(kg)}` : 'nothing planned'}`}
-                        className="flex h-full min-h-24 w-full flex-col gap-1 px-2 py-2 text-left hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        type="button" disabled={Boolean(picked) && gone} onClick={() => (picked ? onPut(date) : onDay(date))}
+                        aria-label={picked ? `Put ${picked} on ${longDay(date)} — ${planned}` : `${longDay(date)} — ${planned}`}
+                        className={cn(
+                          'flex h-full min-h-24 w-full flex-col gap-1 px-2 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                          picked ? 'hover:bg-primary/15' : 'hover:bg-accent/40'
+                        )}
                       >
                         <span className="flex items-baseline justify-between gap-1">
                           <span className={cn('font-semibold tabular-nums', date === today && 'text-primary')}>{Number(date.slice(8))}{date === today && <span className="ml-1 text-[11px]">Today</span>}</span>
@@ -144,6 +155,7 @@ export function MonthCalendar({ doc, meta, onDay, onWeek }) {
                           </span>
                         ))}
                         {rows.length > 3 && <span className="text-xs text-muted-foreground">+ {rows.length - 3} more</span>}
+                        {picked && !gone && <span className="mt-auto flex items-center gap-1 text-xs font-medium text-primary"><Plus className="h-3 w-3" /> Put here</span>}
                       </button>
                     </td>
                   );
@@ -157,16 +169,106 @@ export function MonthCalendar({ doc, meta, onDay, onWeek }) {
   );
 }
 
-/** Under the calendar: what no day holds yet. */
-export function StillToPlace({ doc, className }) {
-  const list = toPlace(doc);
-  if (!list.length) return null;
+/** A product with its kilos and days in the list beside the calendar. */
+const daysText = (days) => days.map((d) => (days.length > 1 ? `${shortDay(d.date)} (${kgText(d.kg)})` : shortDay(d.date))).join(', ');
+
+/**
+ * Putting the products on days: press a product, then press the day. The
+ * calendar beside it shows what each day already holds. A product goes on a
+ * day whole, as it is cooked in one go, unless fewer kilos are typed.
+ */
+export function PlaceBoard({ doc, meta, busy, onPlace, onTakeOff, onSpread, onDay, onWeek }) {
+  const today = meta?.today;
+  const [pick, setPick] = useState(null); // { root, kg } — the product waiting for its day
+  const list = useMemo(() => standing(doc), [doc]);
+  const waiting = list.filter((r) => r.left > 0.1).sort((a, b) => b.left - a.left);
+  const placed = list.filter((r) => r.days.length > 0);
+  // The plan moved on: what is left of the product is what is offered next.
+  useEffect(() => {
+    setPick((p) => {
+      const r = p && standing(doc).find((x) => x.root === p.root);
+      return r && r.left > 0.1 ? { root: p.root, kg: String(r.left) } : null;
+    });
+  }, [doc]);
+  const picked = pick && list.find((r) => r.root === pick.root);
+  const fits = picked && num(pick.kg) > 0;
+
   return (
-    <div className={className}>
-      <p className="flex items-center gap-2 border-t px-4 py-3 text-sm font-medium text-amber-800 dark:text-amber-300 sm:px-6">
-        <TriangleAlert className="h-4 w-4 shrink-0" /> {kgText(sum(list, (r) => r.left))} is not on any day yet
-      </p>
-      <ToPlaceList list={list} />
+    <div className="grid items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <Card className="overflow-hidden lg:sticky lg:top-4">
+        <CardHeader className="pb-3">
+          <CardTitle>{waiting.length ? 'Press a product, then press its day' : 'Every product is on a day'}</CardTitle>
+          {!waiting.length && <CardDescription>To change one, take it off below, or press its day.</CardDescription>}
+        </CardHeader>
+        <div className="max-h-[calc(100dvh-22rem)] min-h-48 overflow-y-auto">
+          {waiting.length > 0 && (
+            <ul className="divide-y border-t">
+              {waiting.map((r) => {
+                const on = pick?.root === r.root;
+                return (
+                  <li key={r.root} className={cn(on && 'bg-primary/10')}>
+                    <button
+                      type="button" aria-pressed={on} disabled={busy} onClick={() => setPick(on ? null : { root: r.root, kg: String(r.left) })}
+                      className={cn('flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring', !on && 'hover:bg-accent/40')}
+                    >
+                      <span className="min-w-0">
+                        <span className={cn('block font-medium leading-snug', on && 'text-primary')}>{r.name}</span>
+                        {r.forOthers && <span className="block text-xs text-muted-foreground">Used in other recipes, so cook it before them</span>}
+                        {r.days.length > 0 && <span className="block text-xs text-muted-foreground">Part of it on {daysText(r.days)}</span>}
+                      </span>
+                      <span className="shrink-0 font-semibold tabular-nums">{kgText(r.left)}</span>
+                    </button>
+                    {on && (
+                      <div className="px-4 pb-3">
+                        <label className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                          Kilos for that day
+                          <NumberField className="w-32 text-foreground" unit="kg" value={pick.kg} onChange={(e) => setPick({ root: r.root, kg: e.target.value })} />
+                        </label>
+                        <p className="mt-2 text-sm font-medium text-primary">{fits ? 'Now press the day in the calendar.' : 'Type the kilos first.'}</p>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {placed.length > 0 && (
+            <>
+              {waiting.length > 0 && <p className="border-t bg-muted/50 px-4 py-2 text-xs font-semibold text-muted-foreground">On a day already</p>}
+              <ul className="divide-y border-t">
+                {placed.map((r) => {
+                  const ahead = r.days.filter((d) => d.date >= today);
+                  return (
+                    <li key={r.root} className="flex items-center justify-between gap-2 px-4 py-2 text-sm">
+                      <div className="min-w-0">
+                        <p className="leading-snug">{r.name}</p>
+                        <p className="text-xs tabular-nums text-muted-foreground">{daysText(r.days)} · {kgText(sum(r.days, (d) => d.kg))}</p>
+                        {r.left < -0.1 && <p className="text-xs text-amber-700 dark:text-amber-400">{kgText(-r.left)} more than the plan</p>}
+                      </div>
+                      {ahead.length > 0 && (
+                        <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground hover:text-destructive" disabled={busy} aria-label={`Take ${r.name} off its day`} onClick={() => { setPick(null); onTakeOff(r.root, ahead.map((d) => d.date)); }}>Take off</Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </div>
+        {waiting.length > 0 && (
+          <div className="border-t p-3">
+            <Button variant="ghost" size="sm" className="w-full text-muted-foreground" disabled={busy} onClick={onSpread}><Wand2 className="h-4 w-4" /> Spread the days for me</Button>
+          </div>
+        )}
+      </Card>
+      <Card className="overflow-hidden">
+        <div className={cn('px-4 py-3 text-sm', picked ? 'bg-primary font-medium text-primary-foreground' : 'text-muted-foreground')} aria-live="polite">
+          {picked
+            ? fits ? <>Press the day to cook {kgText(num(pick.kg))} of {picked.name}</> : <>Type how many kilos of {picked.name} to cook</>
+            : 'Press a day to see it, change its kilos, and check its material.'}
+        </div>
+        <MonthCalendar doc={doc} meta={meta} onDay={onDay} onWeek={onWeek} picked={fits && !busy ? picked.name : ''} onPut={(date) => onPlace(date, pick.root, num(pick.kg))} />
+      </Card>
     </div>
   );
 }
@@ -175,8 +277,9 @@ export function StillToPlace({ doc, className }) {
 // Material for a day or a week
 // ---------------------------------------------------------------------------
 
-/** What a stretch of days takes out of the stores, and whether it will be there. */
+/** What a stretch of days takes out of the stores: what will be short, and the rest when asked for. */
 function MaterialCard({ doc, from, to, title }) {
+  const [all, setAll] = useState(false);
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [again, setAgain] = useState(0);
@@ -190,23 +293,27 @@ function MaterialCard({ doc, from, to, title }) {
   }, [doc, from, to, again]);
 
   const short = (rows || []).filter((r) => r.short > 0);
+  const list = all ? rows : short;
   return (
     <Card className="overflow-hidden">
       <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
         <div>
           <CardTitle>{title}</CardTitle>
-          <CardDescription className="mt-1">From the recipes. “Will be there” is what the plant holds and makes by then, after the days before have taken theirs.</CardDescription>
+          <CardDescription className="mt-1">
+            {!rows || !rows.length ? 'What the recipes of these days take.'
+              : short.length ? `${plural(short.length, 'item')} will be short, after what the earlier days use up.` : `All ${rows.length} items will be there.`}
+          </CardDescription>
         </div>
-        {rows?.length > 0 && (short.length ? <Chip tone="warn" icon={TriangleAlert}>{plural(short.length, 'item')} short</Chip> : <Chip tone="good" icon={Check}>All there</Chip>)}
+        {rows?.length > short.length && <Button variant="outline" size="sm" onClick={() => setAll((v) => !v)}>{all ? 'Show only what is short' : `Show all ${rows.length} items`}</Button>}
       </CardHeader>
-      <CardContent className="border-t p-0">
+      <CardContent className={cn('p-0', !(rows?.length && !list.length) && 'border-t')}>
         {error ? (
           <LoadError bare what="the material" error={error} onRetry={() => setAgain((n) => n + 1)} />
         ) : !rows ? (
           <Skeleton className="m-4 h-24" />
         ) : rows.length === 0 ? (
           <p className="px-6 py-6 text-center text-sm text-muted-foreground">Nothing left to cook, so no material is needed.</p>
-        ) : (
+        ) : list.length === 0 ? null : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -218,7 +325,7 @@ function MaterialCard({ doc, from, to, title }) {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((m) => (
+              {list.map((m) => (
                 <TableRow key={m.item._id}>
                   <TableCell>
                     <span className="font-medium">{m.item.name}</span>
@@ -298,7 +405,7 @@ function WeekBar({ doc, date, today, onDay, onWeek, days: showDays }) {
 // ---------------------------------------------------------------------------
 
 /** The weekly plan: each day of the week with its products and kilos. */
-export function WeekPlan({ doc, meta, date, canSet, onDay, onWeek }) {
+export function WeekPlan({ doc, meta, date, canSet, onDay, onWeek, onPlace }) {
   const today = meta?.today;
   const calendar = new Map(doc.calendar.map((c) => [c.date, c]));
   const days = weekDays(date);
@@ -346,13 +453,11 @@ export function WeekPlan({ doc, meta, date, canSet, onDay, onWeek }) {
         </div>
       </div>
       {left.length > 0 && (
-        <Card className="mb-4 overflow-hidden">
-          <CardHeader className="pb-3">
-            <CardTitle>Still to place</CardTitle>
-            <CardDescription>On the month&rsquo;s plan, but not on any day yet.{canSet ? ' Open a day to put it there.' : ''}</CardDescription>
-          </CardHeader>
-          <ToPlaceList list={left} />
-        </Card>
+        <p className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <TriangleAlert className="h-4 w-4 shrink-0" />
+          <span className="min-w-0 flex-1">{kgText(sum(left, (r) => r.left))} of the month is not on a day yet: {left.map((r) => r.name).join(', ')}.</span>
+          {canSet && <Button variant="link" className="h-auto p-0 font-semibold" onClick={onPlace}>Put it on a day</Button>}
+        </p>
       )}
       <MaterialCard doc={doc} from={own[0]} to={own[own.length - 1]} title="Material for this week" />
     </div>
@@ -437,11 +542,11 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
   return (
     <div>
       <WeekBar doc={doc} date={date} today={today} onDay={onDay} onWeek={onDay} days />
-      <div className={cn('mb-4 grid items-start gap-4', editable && 'lg:grid-cols-[minmax(0,1fr)_20rem]')}>
+      <div className={cn('mb-4 grid items-start gap-4', editable && waiting.length > 0 && 'lg:grid-cols-[minmax(0,1fr)_20rem]')}>
         <Card className="overflow-hidden">
           <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
             <div>
-              <CardTitle>{past ? 'Planned for' : 'Already planned for'} {longDay(date)}</CardTitle>
+              <CardTitle>{past ? 'Planned for' : 'To cook on'} {longDay(date)}</CardTitle>
               <CardDescription className="mt-1">
                 {planned.length ? `${plural(planned.length, 'product')}, ${kgText(total)} to cook.` : 'Nothing is planned for this day.'}
                 {editable && ' Each line is cooked in one go.'}
@@ -535,19 +640,17 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
           </CardContent>
         </Card>
 
-        {editable && (
+        {editable && waiting.length > 0 && (
           <Card className="overflow-hidden">
             <CardHeader className="pb-3">
-              <CardTitle>Still to place</CardTitle>
-              <CardDescription>{waiting.length ? 'On the month’s plan, but not on any day yet.' : 'Every kilo of the month’s plan is on a day.'}</CardDescription>
+              <CardTitle>Not on a day yet</CardTitle>
+              <CardDescription>Press Add to cook it on this day.</CardDescription>
             </CardHeader>
-            {waiting.length > 0 && (
-              <div className="max-h-96 overflow-y-auto">
-                <ToPlaceList list={waiting} action={(r) => (
-                  <Button variant="outline" size="sm" className="shrink-0" disabled={locked} aria-label={`Add ${r.name} to this day`} onClick={() => add(r.root)}><Plus className="h-4 w-4" /> Add</Button>
-                )} />
-              </div>
-            )}
+            <div className="max-h-96 overflow-y-auto">
+              <ToPlaceList list={waiting} action={(r) => (
+                <Button variant="outline" size="sm" className="shrink-0" disabled={locked} aria-label={`Add ${r.name} to this day`} onClick={() => add(r.root)}><Plus className="h-4 w-4" /> Add</Button>
+              )} />
+            </div>
           </Card>
         )}
       </div>
@@ -560,8 +663,8 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
   );
 }
 
-export const PLAN_VIEWS = [
-  { value: 'month', label: 'Monthly plan' },
-  { value: 'week', label: 'Weekly plan' },
-  { value: 'day', label: 'Daily plan' },
+export const DAY_VIEWS = [
+  { value: 'month', label: 'Month' },
+  { value: 'week', label: 'Week' },
+  { value: 'day', label: 'Day' },
 ];

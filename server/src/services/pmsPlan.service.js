@@ -264,13 +264,12 @@ async function kitchen() {
 /**
  * Works the whole plan out again from the books as they stand, keeping what
  * the planner typed. `edits`:
- *   products  [{ item, demand, safety }]  — a figure equal to the suggestion
- *             means "follow the suggestion"
- *   recipes   [{ bom (root id), kg }] — null means "work it out"
+ *   products  [{ item, toMake }] — blank is none
  * Changes the plan document in place; the caller saves it.
  */
 async function workOut(plan, edits = {}) {
   inKilos(plan);
+  const wasKg = new Map((plan.recipes || []).map((r) => [String(r.bomRoot), r.kg || 0]));
   const [items, cook] = await Promise.all([
     // Pouches only: a box can hold any pouches, mixed (user, 2026-12-10), so
     // boxes are not planned product by product. Pouch stock counts both the
@@ -294,6 +293,8 @@ async function workOut(plan, edits = {}) {
 
   const prev = new Map((plan.products || []).map((p) => [String(p.item), p]));
   const isOlder = (p) => Boolean(p) && (p.suggestedMake === null || p.suggestedMake === undefined);
+  // Kilos typed on an older draft: what they would have filled is what to make.
+  const typedKilos = new Set((plan.recipes || []).filter((r) => r.kgSet).map((r) => String(r.bomRoot)));
   // The days of an older plan that had been sent are days somebody stood by.
   if (plan.submittedAt && plan.days?.length && (plan.products || []).some(isOlder)) plan.daysSet = true;
   const typed = new Map((edits.products || []).map((e) => [String(e.item), e]));
@@ -314,6 +315,7 @@ async function workOut(plan, edits = {}) {
     // only where somebody typed what is behind it, or had sent the plan.
     const filledIn = isOlder(before) && !(before.demandSet || before.safetySet || plan.submittedAt);
     let toMake = before && !filledIn ? before.toMake : 0;
+    if (before?.bomRoot && typedKilos.has(String(before.bomRoot))) toMake = before.planned;
     if (edit && edit.toMake !== undefined) toMake = Math.round(edit.toMake || 0);
     return {
       item: item._id,
@@ -332,8 +334,6 @@ async function workOut(plan, edits = {}) {
   // ---- Step 2: what must be made, and the kilos that takes ----
   // Down the kitchen's order: by the time a recipe is reached, everything that
   // uses what it makes has already said how much.
-  const prevRecipe = new Map((plan.recipes || []).map((r) => [String(r.bomRoot), r]));
-  const typedRecipe = new Map((edits.recipes || []).map((r) => [String(r.bom), r]));
   const need = new Map(); // raw / packing item → quantity
   const pouchesFor = new Map(); // pouch item → pouches other recipes take
   const add = (map, id, qty) => {
@@ -364,32 +364,12 @@ async function workOut(plan, edits = {}) {
     const kgNeeded = round3(sumKg(fills, (l) => (l.toMake * l.packGrams) / 1000) + looseKg);
     const forCookingKg = round3(looseKg + sumKg(fills, (l) => (Math.min(l.forCooking, l.toMake) * l.packGrams) / 1000));
     const keep = keepOf(bom.expectedWastagePct);
-    const suggestedKg = whole(kgNeeded / keep);
-
-    const before = prevRecipe.get(root);
-    const edit = typedRecipe.get(root);
-    let kgSet = Boolean(before?.kgSet);
-    let kg = kgSet ? before.kg : suggestedKg;
-    if (edit) {
-      const sent = edit.kg === null || edit.kg === undefined ? null : round3(edit.kg);
-      kgSet = sent !== null && sent !== (before ? before.suggestedKg : suggestedKg);
-      kg = kgSet ? sent : suggestedKg;
-    }
+    const kg = whole(kgNeeded / keep);
     const plannedKg = round3(kg * keep);
 
     // Whole kilos are cooked, so the pouches come out at or above the need.
     if (kg > 0) {
-      if (kgNeeded > 0) {
-        for (const l of fills) l.planned = Math.floor((l.toMake * plannedKg) / kgNeeded + 1e-6);
-      } else if (fills.length) {
-        // Kilos the planner added with no demand behind them: shared between the
-        // pouch sizes the way they sell, or evenly where none has sold yet.
-        const soldKg = sumKg(fills, (l) => (l.avgQty * l.packGrams) / 1000);
-        for (const l of fills) {
-          const share = soldKg > 0 ? (l.avgQty * l.packGrams) / 1000 / soldKg : 1 / fills.length;
-          l.planned = Math.floor((plannedKg * share * 1000) / l.packGrams + 1e-6);
-        }
-      }
+      for (const l of fills) l.planned = Math.floor((l.toMake * plannedKg) / kgNeeded + 1e-6);
       for (const ing of bom.ingredients || []) {
         const qty = bom.batchSizeKg > 0 ? (kg * ing.qty) / bom.batchSizeKg : 0;
         add(itemOf.get(String(ing.item))?.type === 'sfg' ? pouchesFor : need, ing.item, qty);
@@ -400,7 +380,7 @@ async function workOut(plan, edits = {}) {
     worked.set(root, {
       bom: bom._id, bomRoot: bom.rootId, name: bom.name, version: bom.version,
       batchSizeKg: bom.batchSizeKg, expectedWastagePct: bom.expectedWastagePct || 0,
-      kgNeeded, forCookingKg, suggestedKg, kg, kgSet, plannedKg,
+      kgNeeded, forCookingKg, kg, plannedKg,
       loose: !(bom.outputs || []).some((o) => itemOf.get(String(o.item))?.type === 'sfg'),
     });
   }
@@ -459,18 +439,30 @@ async function workOut(plan, edits = {}) {
     toBuyValue: round2(materials.reduce((s, m) => s + m.value, 0)),
   };
   plan.computedAt = new Date();
-  keepDays(plan);
+  keepDays(plan, wasKg);
   return plan;
 }
 
 /**
  * The days as the planner set them, bar recipes that have left the plan.
  * Nothing is put on a day by itself (user, 2026-12-19): the planner does, or
- * asks for the month to be spread.
+ * asks for the month to be spread. A product whole on one day stays whole
+ * there when its kilos change, and leaves its days when it is no longer made,
+ * so a figure changed in "What to make" is not to be put right twice.
+ *   wasKg   root → the kilos the plan had before it was worked out again
  */
-function keepDays(plan) {
-  const onPlan = new Set(plan.recipes.map((r) => String(r.bomRoot)));
-  plan.days = plan.daysSet ? plan.days.filter((d) => onPlan.has(String(d.bomRoot)) && d.kg > 0) : [];
+function keepDays(plan, wasKg = new Map()) {
+  const now = new Map(plan.recipes.map((r) => [String(r.bomRoot), r.kg]));
+  const kept = plan.daysSet ? plan.days.filter((d) => now.has(String(d.bomRoot)) && d.kg > 0) : [];
+  plan.days = kept.filter((d) => {
+    const root = String(d.bomRoot);
+    const was = wasKg.get(root) || 0;
+    if (!(was > 0)) return true; // put there without being on the month's plan
+    if (!(now.get(root) > 0)) return false;
+    const alone = kept.filter((x) => String(x.bomRoot) === root).length === 1;
+    if (alone && Math.abs(d.kg - was) < 0.1) d.kg = now.get(root);
+    return true;
+  });
 }
 
 /** A cook that is one of several is put at a round figure: 450 kg, not 427. */

@@ -105,9 +105,10 @@ async function loadPlan(id) {
   const doc = await PmsPlan.findById(id);
   if (!doc) throw ApiError.notFound('Plan not found');
   planner.inKilos(doc);
-  // A draft from when the system filled in what to make: it opens without
-  // those figures (user, 2026-12-19). Saved with the planner's next change.
-  if (doc.status === 'draft' && doc.products.some((p) => p.suggestedMake === null)) await planner.workOut(doc);
+  // A draft from when the system filled in what to make, or kilos were typed
+  // apart from it: it opens the way plans are made now (user, 2026-12-19).
+  // Saved with the planner's next change.
+  if (doc.status === 'draft' && (doc.products.some((p) => p.suggestedMake === null) || doc.recipes.some((r) => r.kgSet))) await planner.workOut(doc);
   return doc;
 }
 
@@ -161,7 +162,7 @@ const savePlan = asyncHandler(async (req, res) => {
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
   await doc.save();
-  await respond(res, doc, req.user, 'Plan saved — worked out again from the stock as it stands');
+  await respond(res, doc, req.user, 'Plan saved');
 });
 
 // POST /api/pms/plans/:id/submit — to management.
@@ -172,7 +173,7 @@ const submitPlan = asyncHandler(async (req, res) => {
   await planner.workOut(doc, req.body);
   if (!(doc.totals.kg > 0)) {
     await doc.save();
-    throw ApiError.badRequest('There is nothing to make on this plan — fill in “To make” first');
+    throw ApiError.badRequest('There is nothing to make on this plan — fill in what to make first');
   }
   doc.status = 'pending';
   doc.submittedBy = req.user._id;

@@ -77,10 +77,10 @@ const recipeSchema = new mongoose.Schema(
     expectedWastagePct: { type: Number, default: 0 },
     kgNeeded: { type: Number, default: 0 }, // good kg the plan asks of it
     // Kilos to cook in the month: what is needed plus the expected loss, in
-    // whole kilos, unless the planner typed a figure.
-    suggestedKg: { type: Number, default: 0 },
+    // whole kilos. They follow "To make"; nobody types them (user, 2026-12-19).
     kg: { type: Number, default: null },
-    kgSet: { type: Boolean, default: false },
+    kgSet: { type: Boolean, default: false }, // older plans: typed by the planner
+    suggestedKg: { type: Number, default: 0 }, // older plans
     plannedKg: { type: Number, default: 0 }, // good kg those kilos should give
     // Part of kgNeeded that goes into other recipes, not into sales.
     forCookingKg: { type: Number, default: 0 },

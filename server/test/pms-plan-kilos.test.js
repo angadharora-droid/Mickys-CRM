@@ -132,3 +132,21 @@ test('only planning and management set a day, in kilos', async (t) => {
   assert.equal((await app.request('planning', 'PUT', '/plans/64b000000000000000000001', line(-4))).status, 400);
   assert.equal((await app.request('production', 'PUT', '/plans/64b000000000000000000001', line(4))).status, 403);
 });
+
+test('the days follow what is to be made: whole on one day stays whole, no longer made leaves', () => {
+  const day = (date, bomRoot, kg) => ({ date, bomRoot, kg });
+  const plan = {
+    daysSet: true,
+    recipes: [recipe('makhani', 900), recipe('white', 0), recipe('yellow', 600), recipe('paste', 0)],
+    days: [day('2027-01-04', 'makhani', 700), day('2027-01-05', 'white', 400), day('2027-01-06', 'yellow', 100), day('2027-01-07', 'yellow', 200), day('2027-01-08', 'paste', 50)],
+  };
+  planner.keepDays(plan, new Map([['makhani', 700], ['white', 400], ['yellow', 300], ['paste', 0]]));
+  assert.deepEqual(plan.days, [
+    day('2027-01-04', 'makhani', 900), // was whole on the day, so it still is
+    day('2027-01-06', 'yellow', 100), day('2027-01-07', 'yellow', 200), // on two days: the planner's to change
+    day('2027-01-08', 'paste', 50), // put there without being on the month's plan
+  ]);
+  const untouched = { daysSet: false, recipes: [recipe('makhani', 900)], days: [day('2027-01-04', 'makhani', 900)] };
+  planner.keepDays(untouched);
+  assert.deepEqual(untouched.days, [], 'days nobody set are not kept');
+});
