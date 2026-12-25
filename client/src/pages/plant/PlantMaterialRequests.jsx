@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { formatDate } from '@/lib/utils';
-import { fmtQty } from '@/lib/plant';
+import { fmtQty, isAhead } from '@/lib/plant';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -103,7 +103,7 @@ export default function PlantMaterialRequests() {
             icon={Check}
             title="Nothing is waiting"
             description={canGive
-              ? 'When production starts a batch, the material it needs shows here for you to give.'
+              ? 'When production asks for a batch, the material it needs shows here for you to give.'
               : 'Every batch that was started has its material.'}
           />
         </Card>
@@ -111,7 +111,7 @@ export default function PlantMaterialRequests() {
         <div className="space-y-5">
           <p className="text-sm text-muted-foreground">
             {canGive
-              ? 'Production cannot start these batches until you give the material. Giving it moves the quantities below from the RM store to the production floor.'
+              ? 'Production cannot start these batches until you give the material. Giving it moves the quantities below from the RM store to the Day Store of production.'
               : 'These batches are waiting for the RM store to give their material.'}
           </p>
           {rows.map((b) => {
@@ -125,7 +125,7 @@ export default function PlantMaterialRequests() {
                       <span className="font-normal text-muted-foreground">{b.bomName}</span>
                     </CardTitle>
                     <CardDescription>
-                      {fmtQty(b.plannedKg, 'kg')} · for {formatDate(b.date)}
+                      {fmtQty(b.plannedKg, 'kg')} · for {isAhead(b.date) ? 'tomorrow, ' : ''}{formatDate(b.date)}
                       {shiftLine(b) ? ` · ${shiftLine(b)}` : ''}
                       {b.askedBy?.name ? ` · asked by ${b.askedBy.name}` : ''}
                       {b.indent?.number ? ` · ${b.indent.number}` : ''}
@@ -190,7 +190,7 @@ export default function PlantMaterialRequests() {
         open={Boolean(giving)}
         onOpenChange={(v) => !v && !busy && setGiving(null)}
         title={giving ? `Give the material for ${giving.number}?` : ''}
-        description="The quantities move from the RM store to the production floor now, and production can start the batch."
+        description={isAhead(giving?.date) ? 'The quantities move from the RM store to the Day Store now, and stay there until the batch is made tomorrow.' : 'The quantities move from the RM store to the Day Store now, and production can start the batch.'}
         confirmLabel="Give material"
         variant="default"
         loading={busy}

@@ -30,7 +30,9 @@ const mongoose = require('mongoose');
  *  pending    sent to management. The figures are frozen as they were sent.
  *  approved   management agreed: the indent to purchase is raised and the day
  *             targets stand. The quantities are locked; the day targets can
- *             still be moved around the month.
+ *             still be moved around the month. Each day is approved by
+ *             management as well before the floor may start it (user,
+ *             2026-12-25), and again when it is changed.
  *  cancelled  given up. Papers already raised from it are not touched.
  *
  * Every figure on the plan is a copy taken when it was last worked out, so an
@@ -157,6 +159,22 @@ const pmsPlanSchema = new mongoose.Schema(
       default: [],
     },
     daysSet: { type: Boolean, default: false }, // placed by the planner, not spread by the system
+    // Management's answer on a day. It holds only for the products and kilos
+    // it was given for (`sig`): a day changed since waits again.
+    dayDecisions: {
+      type: [
+        {
+          _id: false,
+          date: { type: String, required: true },
+          status: { type: String, enum: ['approved', 'returned'], required: true },
+          sig: { type: String, required: true },
+          note: { type: String, trim: true, default: '' }, // why it was sent back
+          by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+          at: { type: Date, default: null },
+        },
+      ],
+      default: [],
+    },
 
     // What the plan wrote on the Day End Report's "planned production", so it
     // can be taken off again without touching a figure somebody else typed.

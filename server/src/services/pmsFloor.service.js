@@ -1,11 +1,12 @@
 const ApiError = require('../utils/ApiError');
 const PmsIndent = require('../models/PmsIndent');
 const PmsIssue = require('../models/PmsIssue');
+const PmsBatch = require('../models/PmsBatch');
 const stock = require('./pmsStock.service');
 const { round2, round3, dayToDate } = require('../config/pms');
 
 /**
- * Material going from the RM store to the production floor.
+ * Material going from the RM store to production's Day Store (`floor`).
  *
  * A batch asks the RM store for what it needs when production starts it
  * (a material indent, MI-…, waiting for the store); the store gives it and
@@ -105,4 +106,36 @@ async function takeBackIssue(slipId, user, note = '') {
   return true;
 }
 
-module.exports = { issueToFloor, takeBackIssue };
+/**
+ * What the Day Store keeps for batches that are not finished: everything a
+ * started batch uses, and for one still waiting for the RM store the part it
+ * did not ask for because it is here already. Map(itemId → [{ _id, number,
+ * name, date, status, qty }]), the earliest batch first.
+ */
+async function keptForBatches() {
+  const batches = await PmsBatch.find({ status: { $in: ['requested', 'draft'] } }).select('number bomName date status uses startIndent').sort({ date: 1, number: 1 }).lean();
+  const waiting = batches.filter((b) => b.status === 'requested' && b.startIndent).map((b) => b.startIndent);
+  const asked = new Map();
+  if (waiting.length) {
+    for (const d of await PmsIndent.find({ _id: { $in: waiting } }).select('lines').lean()) {
+      for (const l of d.lines) asked.set(`${d._id}|${l.item}`, l.qty);
+    }
+  }
+  const out = new Map();
+  for (const b of batches) {
+    for (const u of b.uses || []) {
+      const qty = round3(u.qty - (b.status === 'requested' ? asked.get(`${b.startIndent}|${u.item}`) || 0 : 0));
+      if (!(qty > 0)) continue;
+      const id = String(u.item);
+      if (!out.has(id)) out.set(id, []);
+      out.get(id).push({ _id: b._id, number: b.number, name: b.bomName, date: b.date, status: b.status, qty });
+    }
+  }
+  return out;
+}
+/** How much of an item `kept` (from keptForBatches) holds. */
+const keptQty = (kept, id) => round3((kept.get(String(id)) || []).reduce((s, b) => s + b.qty, 0));
+
+module.exports = {
+  issueToFloor, takeBackIssue, keptForBatches, keptQty,
+};

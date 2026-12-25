@@ -378,7 +378,7 @@ async function drawForProduction({ item, qty, to, taken, ...rest }) {
     const inStore = storeLook.have;
     if (inStore + EPS < fromStore) {
       throw ApiError.badRequest(
-        `Not enough ${doc.name}: ${round3(onFloor)} ${doc.unit} on the floor and ${round3(inStore)} ${doc.unit} in the RM store, ${want} ${doc.unit} needed${expiredNote(floorLook.expiredQty + storeLook.expiredQty, doc.unit)} — ask purchase for it, or enter less`
+        `Not enough ${doc.name}: ${round3(onFloor)} ${doc.unit} in the Day Store and ${round3(inStore)} ${doc.unit} in the RM store, ${want} ${doc.unit} needed${expiredNote(floorLook.expiredQty + storeLook.expiredQty, doc.unit)} — ask purchase for it, or enter less`
       );
     }
   }

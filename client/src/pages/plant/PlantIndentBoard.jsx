@@ -560,7 +560,7 @@ export function IndentFromPlan() {
                 <TableHead className="text-right">Needed for the plan</TableHead>
                 <TableHead className="text-right">Minimum stock</TableHead>
                 <TableHead className="text-right">In store now</TableHead>
-                <TableHead className="text-right">On the floor</TableHead>
+                <TableHead className="text-right">Free in Day Store</TableHead>
                 <TableHead className="text-right">Already coming</TableHead>
                 <TableHead className="w-48 pr-6 text-right">To indent</TableHead>
               </TableRow>
@@ -648,7 +648,7 @@ export function IndentFromPlan() {
       </Card>
 
       <p className="mt-3 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">To indent</span> = needed for the plan + minimum stock − in store now − on the floor − already coming.
+        <span className="font-medium text-foreground">To indent</span> = needed for the plan + minimum stock − in store now − free in the Day Store − already coming.
         Already coming = on a purchase order, already asked for on an indent, or delivered and waiting for QC. Change any figure before sending.
       </p>
 

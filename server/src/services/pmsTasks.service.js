@@ -2,6 +2,7 @@ const PmsBom = require('../models/PmsBom');
 const PmsOpening = require('../models/PmsOpening');
 const PmsIndent = require('../models/PmsIndent');
 const PmsPo = require('../models/PmsPo');
+const PmsVendorRate = require('../models/PmsVendorRate');
 const PmsGrn = require('../models/PmsGrn');
 const PmsIssue = require('../models/PmsIssue');
 const PmsBatch = require('../models/PmsBatch');
@@ -12,7 +13,8 @@ const { istDateKey } = require('../utils/istDate');
 const Setting = require('../models/Setting');
 const PmsItem = require('../models/PmsItem');
 const PmsLot = require('../models/PmsLot');
-const { hasDesk, isExpired } = require('../config/pms');
+const { hasDesk, isExpired, dayToDate } = require('../config/pms');
+const planner = require('./pmsPlan.service');
 
 /**
  * "Waiting on you": the papers each plant desk has to act on, as counts with
@@ -65,6 +67,14 @@ const SOURCES = [
     count: () => PmsIndent.countDocuments({ kind: 'purchase', status: 'open' }),
   },
   {
+    key: 'rates_ending',
+    desks: ['purchase'],
+    label: 'Vendor rates to renew',
+    hint: 'Ended, or ending within 7 days — set the new rate',
+    to: '/plant/vendors?tab=rates',
+    count: () => PmsVendorRate.countEnding(7),
+  },
+  {
     key: 'pos_returned',
     desks: ['purchase'],
     label: 'Orders sent back to you',
@@ -112,7 +122,7 @@ const SOURCES = [
     key: 'material_requests',
     desks: ['stores'],
     label: 'Material asked for by production',
-    hint: 'A batch cannot start until you give its material',
+    hint: 'For batches of today and tomorrow — they cannot start until you give it',
     to: '/plant/material-requests',
     count: () => PmsBatch.countDocuments({ status: 'requested' }),
   },
@@ -122,7 +132,8 @@ const SOURCES = [
     label: 'Batches to finish',
     hint: 'Started, not yet posted',
     to: '/plant/batches',
-    count: () => PmsBatch.countDocuments({ status: 'draft' }),
+    // One whose material is only kept ready for tomorrow is not to be finished yet.
+    count: () => PmsBatch.countDocuments({ status: 'draft', date: { $lte: dayToDate(planner.today()) } }),
   },
   {
     key: 'batch_reports',
@@ -151,7 +162,7 @@ const SOURCES = [
   {
     key: 'floor_pouches',
     desks: ['production', 'qc', 'management'],
-    label: 'Pouches on the floor to clear',
+    label: 'Pouches in the Day Store to clear',
     hint: 'Rejected or QC pouches from a batch — put them in wastage or samples',
     to: '/plant/floor',
     count: async () => {
@@ -223,6 +234,22 @@ const SOURCES = [
     count: () => PmsPlan.countDocuments({ status: 'pending' }),
   },
   {
+    key: 'plan_days_pending',
+    desks: ['management'],
+    label: 'Daily plan to approve',
+    hint: 'Production starts only from days you have approved',
+    to: '/plant/plan',
+    count: () => daysStanding('waiting'),
+  },
+  {
+    key: 'plan_days_returned',
+    desks: ['planning'],
+    label: 'Daily plan sent back to you',
+    hint: 'Management wants a change on a day before approving it',
+    to: '/plant/plan',
+    count: () => daysStanding('returned'),
+  },
+  {
     key: 'plans_returned',
     desks: ['planning'],
     label: 'Plan sent back to you',
@@ -247,6 +274,17 @@ const SOURCES = [
     },
   },
 ];
+
+/** Days of the running and coming plans that stand so with management; opens the first of them. */
+async function daysStanding(status) {
+  const month = planner.currentMonth();
+  const plans = (await PmsPlan.find({ status: 'approved', month: { $gte: month } }).sort({ month: 1 }).lean()).map(planner.inKilos);
+  const days = plans.flatMap((p) => [...planner.dayStates(p)].filter(([, s]) => s.status === status).map(([date]) => ({ plan: p._id, date })));
+  if (!days.length) return 0;
+  days.sort((a, b) => a.date.localeCompare(b.date));
+  const [first] = days;
+  return { count: days.length, to: `/plant/plan/${first.plan}?view=${days.length === 1 ? `day&date=${first.date}` : 'month'}` };
+}
 
 /** How many batches of loose or boxed pouches sit on the floor. */
 async function sfgLots(held) {

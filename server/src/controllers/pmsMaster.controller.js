@@ -11,6 +11,7 @@ const Setting = require('../models/Setting');
 const { getPagination, buildMeta } = require('../utils/pagination');
 const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
+const { istDateKey, istDateLabel } = require('../utils/istDate');
 const stock = require('../services/pmsStock.service');
 const itemDelete = require('../services/pmsItemDelete.service');
 const {
@@ -415,10 +416,23 @@ const RATE_REFS = [
   { path: 'item', select: 'code name unit type' },
 ];
 
-// GET /api/pms/vendor-rates?vendor=&item=&search=&history=1
-// Rates in force today, or with history=1 every rate ever set.
+const DAY_MS = 86400000;
+/** The day a rate's last day is stored as (one cut before 2026-12-25 kept its last millisecond). */
+const lastDay = (rate) => (rate.validTo ? dayToDate(rate.validTo.toISOString().slice(0, 10)) : null);
+const todayDate = () => dayToDate(istDateKey(new Date()));
+/** 'now' in force today, 'next' starts later, 'ended' its last day is over. */
+function rateStatus(rate, today = todayDate()) {
+  if (rate.validFrom > today) return 'next';
+  const to = lastDay(rate);
+  return to && to < today ? 'ended' : 'now';
+}
+const rateSpan = (rate) => `${istDateLabel(rate.validFrom)}${rate.validTo ? ` to ${istDateLabel(lastDay(rate))}` : ' onwards'}`;
+
+// GET /api/pms/vendor-rates?vendor=&item=&search=&on=&history=1
+// Rates in force today (or on the day asked for: a purchase order's own date),
+// or with history=1 every rate ever set.
 const listVendorRates = asyncHandler(async (req, res) => {
-  const filter = req.query.history === '1' ? {} : PmsVendorRate.inForce();
+  const filter = req.query.history === '1' ? {} : PmsVendorRate.inForce(req.query.on ? dayToDate(req.query.on) : new Date());
   if (req.query.vendor) filter.vendor = req.query.vendor;
   if (req.query.item) filter.item = req.query.item;
   if (req.query.search) {
@@ -429,87 +443,104 @@ const listVendorRates = asyncHandler(async (req, res) => {
     ]);
     filter.$and = [{ $or: [{ item: { $in: items.map((i) => i._id) } }, { vendor: { $in: vendors.map((v) => v._id) } }] }];
   }
-  const rates = await PmsVendorRate.find(filter).sort({ validFrom: -1 }).limit(1000).populate(RATE_REFS).lean();
+  const today = todayDate();
+  const found = await PmsVendorRate.find(filter).sort({ validFrom: -1 }).limit(5000).populate(RATE_REFS).lean();
+  const seen = new Set();
+  const rates = found.filter((r) => r.item && r.vendor).map((r) => {
+    const pair = `${r.vendor._id}|${r.item._id}`;
+    const latest = !seen.has(pair); // newest first, so the first of a pair is its last rate
+    seen.add(pair);
+    return { ...r, endedEarly: undefined, validTo: lastDay(r), status: rateStatus(r, today), latest };
+  });
 
   // The lowest rate in force per item, so the list can flag the best vendor.
   const best = new Map();
-  if (req.query.history !== '1') {
-    for (const r of rates) {
-      const key = String(r.item?._id);
-      if (!best.has(key) || r.rate < best.get(key)) best.set(key, r.rate);
-    }
+  for (const r of rates) {
+    if (r.status !== 'now') continue;
+    const key = String(r.item._id);
+    if (!best.has(key) || r.rate < best.get(key)) best.set(key, r.rate);
   }
   res.json({
     success: true,
     data: rates
-      .filter((r) => r.item && r.vendor)
-      .map((r) => ({ ...r, best: best.get(String(r.item._id)) === r.rate }))
-      .sort((a, b) => a.item.name.localeCompare(b.item.name) || a.rate - b.rate),
+      .map((r) => ({ ...r, best: r.status === 'now' && best.get(String(r.item._id)) === r.rate }))
+      .sort((a, b) => a.item.name.localeCompare(b.item.name) || a.vendor.name.localeCompare(b.vendor.name) || b.validFrom - a.validFrom),
     // Rates are kept up to date by purchase (moved off the RM store, user
     // 2026-12-15).
     meta: { canEdit: hasDesk(req.user, 'purchase', 'management') },
   });
 });
 
-// POST /api/pms/vendor-rates — a new rate for a vendor and item. The rate in
-// force before it ends the day before the new one starts.
+// POST /api/pms/vendor-rates — a rate for a vendor and item, from one day to
+// another. A rate still running when it starts ends the day before.
 const setVendorRate = asyncHandler(async (req, res) => {
-  const { vendor: vendorId, item: itemId, rate, validFrom, moq, leadDays, note } = req.body;
+  const { vendor: vendorId, item: itemId, rate, validFrom, validTo, moq, leadDays, note } = req.body;
   const [vendor, item] = await Promise.all([PmsVendor.findById(vendorId), PmsItem.findById(itemId)]);
   if (!vendor) throw ApiError.notFound('Vendor not found');
   if (!item) throw ApiError.notFound('Item not found');
   if (!['rm', 'pm'].includes(item.type)) throw ApiError.badRequest('Rates are kept for raw and packing material only');
 
   const from = dayToDate(validFrom);
-  // Read the rate in force and close it in one queue, so two saves at once
-  // cannot both close it and leave two rates open.
+  const to = dayToDate(validTo);
+  // Read the rates and end the running one in one queue, so two saves at once
+  // cannot leave two rates for the same days.
   const doc = await stock.withStockLock(async () => {
-    const open = await PmsVendorRate.findOne({ vendor: vendorId, item: itemId, validTo: null }).sort({ validFrom: -1 });
-    if (open && open.validFrom.getTime() === from.getTime()) {
-      // Same start date: a correction of the rate just entered.
-      Object.assign(open, { rate, moq: moq || 0, leadDays: leadDays || 0, note });
-      return open.save();
+    const all = await PmsVendorRate.find({ vendor: vendorId, item: itemId }).sort({ validFrom: 1 });
+    const later = all.find((r) => r.validFrom > from && r.validFrom <= to);
+    if (later) {
+      throw ApiError.badRequest(`There is already a rate of ₹${later.rate} from ${rateSpan(later)}. End this rate before ${istDateLabel(later.validFrom)}, or remove that one first`);
     }
-    if (open && open.validFrom.getTime() > from.getTime()) {
-      throw ApiError.badRequest('A later rate already exists for this vendor and item — start the new rate after it');
+    const same = all.find((r) => r.validFrom.getTime() === from.getTime());
+    if (same) {
+      // Same start date: a correction of the rate already entered.
+      Object.assign(same, { rate, validTo: to, moq: moq || 0, leadDays: leadDays || 0, note });
+      same.set('endedEarly', { to: null, by: null });
+      return same.save();
     }
-    if (open) {
-      open.validTo = new Date(from.getTime() - 1);
-      await open.save();
-    }
-    return PmsVendorRate.create({
-      vendor: vendorId, item: itemId, rate, validFrom: from, moq: moq || 0, leadDays: leadDays || 0, note, createdBy: req.user._id,
+    const fresh = new PmsVendorRate({
+      vendor: vendorId, item: itemId, rate, validFrom: from, validTo: to, moq: moq || 0, leadDays: leadDays || 0, note, createdBy: req.user._id,
     });
+    for (const r of all) {
+      if (r.validFrom > from || (r.validTo && r.validTo < from)) continue;
+      r.set('endedEarly', { to: r.validTo, by: fresh._id });
+      r.validTo = new Date(from.getTime() - DAY_MS);
+      await r.save();
+    }
+    return fresh.save();
   });
   await logActivity({
     userId: req.user._id, action: 'PMS_RATE_SET', entity: 'PmsVendorRate', entityId: doc._id,
-    details: `Rate ₹${rate}/${item.unit} for ${item.name} from ${vendor.name}`, ip: req.ip,
+    details: `Rate ₹${rate}/${item.unit} for ${item.name} from ${vendor.name}, ${rateSpan(doc)}`, ip: req.ip,
   });
-  res.status(201).json({ success: true, message: 'Rate saved', data: await doc.populate(RATE_REFS) });
+  res.status(201).json({ success: true, message: `Rate saved — ${rateSpan(doc)}`, data: await doc.populate(RATE_REFS) });
 });
 
-// DELETE /api/pms/vendor-rates/:id — only the latest rate; the one before it
-// comes back into force.
+// DELETE /api/pms/vendor-rates/:id — a rate not over yet; the one it ended
+// early gets its days back.
 const deleteVendorRate = asyncHandler(async (req, res) => {
   const { rate, previous } = await stock.withStockLock(async () => {
     const found = await PmsVendorRate.findById(req.params.id);
     if (!found) throw ApiError.notFound('Rate not found');
-    if (found.validTo) throw ApiError.badRequest('Only the rate now in force can be removed');
+    if (rateStatus(found) === 'ended') throw ApiError.badRequest('This rate has ended — it is kept as history and cannot be removed');
+    const before = await PmsVendorRate.findOne({ vendor: found.vendor, item: found.item, validFrom: { $lt: found.validFrom } }).sort({ validFrom: -1 });
     await found.deleteOne();
-    const before = await PmsVendorRate.findOne({ vendor: found.vendor, item: found.item }).sort({ validFrom: -1 });
-    if (before) {
-      before.validTo = null;
+    const cutByIt = before && String(before.endedEarly?.by || '') === String(found._id);
+    // One cut before rates had an end date: it ran up to the moment this one started.
+    const cutOldWay = before && before.validTo && before.validTo.getTime() === found.validFrom.getTime() - 1;
+    if (cutByIt || cutOldWay) {
+      before.validTo = cutByIt ? before.endedEarly.to : null;
+      before.set('endedEarly', { to: null, by: null });
       await before.save();
     }
     // The names, for the activity log.
     await found.populate(RATE_REFS);
-    return { rate: found, previous: before };
+    return { rate: found, previous: cutByIt || cutOldWay ? before : null };
   });
   await logActivity({
     userId: req.user._id, action: 'PMS_RATE_REMOVED', entity: 'PmsVendorRate', entityId: rate._id,
-    details: `Removed rate ₹${rate.rate}/${rate.item?.unit || 'unit'} for ${rate.item?.name || 'an item'} from ${rate.vendor?.name || 'a vendor'}${previous ? ` — ₹${previous.rate} is in force again` : ''}`, ip: req.ip,
+    details: `Removed rate ₹${rate.rate}/${rate.item?.unit || 'unit'} for ${rate.item?.name || 'an item'} from ${rate.vendor?.name || 'a vendor'}${previous ? ` — ₹${previous.rate} applies again, ${rateSpan(previous)}` : ''}`, ip: req.ip,
   });
-  res.json({ success: true, message: previous ? 'Rate removed — the earlier rate is in force again' : 'Rate removed' });
+  res.json({ success: true, message: previous ? `Rate removed — the earlier rate of ₹${previous.rate} applies again, ${rateSpan(previous)}` : 'Rate removed' });
 });
 
 // ---------------------------------------------------------------------------

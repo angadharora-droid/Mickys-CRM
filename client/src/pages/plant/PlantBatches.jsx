@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
-import { REJECT_REASONS_POUCH, dayInput, fmtMoney, fmtPaperDate, fmtQty, hasDesk, qcChecksFor, todayIst } from '@/lib/plant';
+import { REJECT_REASONS_POUCH, dayInput, fmtMoney, fmtPaperDate, fmtQty, hasDesk, qcChecksFor, isAhead, todayIst, tomorrowIst } from '@/lib/plant';
 import { useAuth } from '@/context/AuthContext';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
@@ -102,6 +102,8 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
       .catch((err) => { toast.error(apiError(err)); onOpenChange(false); });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Asked for one day before it is made: only the material moves now.
+  const ahead = isAhead(date);
   const recipe = recipes?.find((r) => r._id === bom);
   const scale = recipe?.batchSizeKg > 0 && num(kg) > 0 ? num(kg) / recipe.batchSizeKg : 1;
   const over = planned && !anyKg && num(kg) > planned.leftKg + 0.0005;
@@ -122,7 +124,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
     e.preventDefault();
     if (!recipe) return setError('Choose the recipe');
     if (!(num(kg) > 0)) return setError('Enter how many kilos to make');
-    if (over) return setError(`Only ${fmtQty(planned.leftKg, 'kg')} is left to make today. Ask the production head if more is needed.`);
+    if (over) return setError(`Only ${fmtQty(planned.leftKg, 'kg')} is left to make ${ahead ? 'tomorrow' : 'today'}. Ask the production head if more is needed.`);
     if (!planned && lists.shifts.length && !shift) return setError('Choose the shift');
     if (!planned && lists.lines.length && !line) return setError('Choose the line');
     if (anyShort) return setError('There is not enough of the material marked in red. Get it first, or make fewer kilos.');
@@ -146,9 +148,11 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
     <Dialog open={open} onOpenChange={(v) => !busy && onOpenChange(v)}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{planned ? `Make ${planned.name}` : 'Start a batch outside the plan'}</DialogTitle>
+          <DialogTitle>{planned ? `${ahead ? 'Material for' : 'Make'} ${planned.name}${ahead ? ' — tomorrow' : ''}` : 'Start a batch outside the plan'}</DialogTitle>
           <DialogDescription>
-            Check the kilos and the material. Pressing the button asks the RM store for it and gives the batch its number. You can fill in the batch once the store gives the material.
+            {ahead
+              ? 'Check the kilos and the material. Pressing the button asks the RM store for it, and it is kept in the Day Store. The batch itself is made and finished tomorrow.'
+              : 'Check the kilos and the material. Pressing the button asks the RM store for it and gives the batch its number. You can fill in the batch once the store gives the material.'}
           </DialogDescription>
         </DialogHeader>
         {!recipes ? (
@@ -166,8 +170,8 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
                   </Select>
                 </Field>
                 <div className="grid grid-cols-2 gap-3">
-                  <Field label="Production day" htmlFor="start-date" required>
-                    <Input id="start-date" type="date" className="h-10" value={date} max={todayIst()} onChange={(e) => setDate(e.target.value)} />
+                  <Field label="Production day" htmlFor="start-date" required hint={ahead ? 'Only the material is asked for now.' : undefined}>
+                    <Input id="start-date" type="date" className="h-10" value={date} max={tomorrowIst()} onChange={(e) => setDate(e.target.value)} />
                   </Field>
                   <Field label="Kilos to make" htmlFor="start-kg" required hint="All of it is one batch.">
                     <NumberField id="start-kg" unit="kg" value={kg} onChange={(e) => { setKg(e.target.value); setUsing({}); setError(''); }} />
@@ -187,13 +191,13 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
             )}
             {planned && recipe && (
               <div className="grid items-start gap-3 sm:grid-cols-[12rem_minmax(0,1fr)]">
-                <Field label="Kilos to make" htmlFor="start-kg" required error={over ? `Only ${fmtQty(planned.leftKg, 'kg')} is left today` : undefined}>
+                <Field label="Kilos to make" htmlFor="start-kg" required error={over ? `Only ${fmtQty(planned.leftKg, 'kg')} is left ${ahead ? 'tomorrow' : 'today'}` : undefined}>
                   <NumberField id="start-kg" unit="kg" value={kg} aria-invalid={Boolean(over)} onChange={(e) => { setKg(e.target.value); setUsing({}); setError(''); }} />
                 </Field>
                 <p className="pt-7 text-sm text-muted-foreground">
                   {num(kg) < planned.leftKg - 0.0005 && num(kg) > 0
-                    ? <>{fmtQty(r3(planned.leftKg - num(kg)), 'kg')} stays on today&rsquo;s list.</>
-                    : <>Everything left for today, made in one go as one batch.</>}
+                    ? <>{fmtQty(r3(planned.leftKg - num(kg)), 'kg')} stays on {ahead ? 'tomorrow’s' : 'today’s'} list.</>
+                    : <>Everything {ahead ? 'planned for tomorrow' : 'left for today'}, made in one go as one batch.</>}
                   {' '}Batch number starts <span className="font-mono font-semibold text-foreground">{recipe.batchPrefix}</span>.
                 </p>
               </div>
@@ -205,7 +209,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
                     <tr>
                       <th className="px-3 py-2 text-left">Material</th>
                       <th className="px-3 py-2 text-right">Recipe</th>
-                      <th className="w-36 px-3 py-2 text-right">Using</th>
+                      <th className="w-44 px-3 py-2 text-right">Using</th>
                       <th className="px-3 py-2 text-right">In the store</th>
                     </tr>
                   </thead>
@@ -228,7 +232,7 @@ export function StartBatchDialog({ open, onOpenChange, planned = null, anyKg = f
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums">
                           <span className={cn(l.short && 'font-semibold text-destructive')}>{fmtQty(num(l.inStore), l.unit)}</span>
-                          {num(l.onFloor) > 0 && <span className="block text-xs text-muted-foreground">+ {fmtQty(num(l.onFloor), l.unit)} on the floor</span>}
+                          {num(l.onFloor) > 0 && <span className="block text-xs text-muted-foreground">+ {fmtQty(num(l.onFloor), l.unit)} free in the Day Store</span>}
                           {l.short && <span className="block text-xs font-medium text-destructive"><TriangleAlert className="mr-0.5 inline h-3 w-3" />{l.madeHere ? 'Make it first' : 'Not enough'}</span>}
                         </td>
                       </tr>
@@ -339,7 +343,7 @@ export default function PlantBatches() {
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-sm font-semibold">{b.number}</span>
-                        <PaperStatus kind="batch" status={b.status} />
+                        {b.status === 'draft' && isAhead(b.date) ? <Chip tone="info" icon={PackageCheck}>Material ready</Chip> : <PaperStatus kind="batch" status={b.status} />}
                         {b.status === 'posted' && <YieldChip pct={b.yieldPct} expected={b.expectedYieldPct} />}
                         {b.approval === 'pending' && <Chip tone="warn" icon={Clock}>To sign off</Chip>}
                         {b.reportDone === false && <Chip tone="warn" icon={Clock}>Batch report to fill</Chip>}
@@ -723,7 +727,9 @@ export function BatchForm() {
   const draft = doc.status === 'draft';
   // Started, and waiting for the RM store to give its material: nothing can be filled in yet.
   const requested = doc.status === 'requested';
-  const editable = draft && meta?.canMake;
+  // Its material was asked for a day ahead: it is filled in and finished on its own day.
+  const ahead = (draft || requested) && isAhead(doc.date);
+  const editable = draft && !ahead && meta?.canMake;
   const showCost = Boolean(meta?.showCost);
   const expected = doc.totals?.expectedYieldPct ?? 100 - (doc.expectedWastagePct || 0);
   // Pouches of another product are opened whole.
@@ -848,19 +854,27 @@ export function BatchForm() {
       <BackLink to="/plant/production">Production</BackLink>
       <PageHeader showTitle
         title={<span className="font-mono">{doc.number}</span>}
-        description={`${doc.bomName} · recipe version ${doc.bomVersion}${!editable && shiftLine(doc) ? ` · ${shiftLine(doc)}` : ''}${!editable && doc.retort ? ` · ${doc.retort}${doc.retortCycle ? `, cycle ${doc.retortCycle}` : ''}` : ''} · ${requested ? `asked by ${doc.createdBy?.name || 'someone'}` : draft ? `started by ${doc.createdBy?.name || 'someone'}` : doc.postedBy ? `posted by ${doc.postedBy.name} on ${fmtPaperDate(doc.postedAt)}` : `started by ${doc.createdBy?.name || 'someone'}`}`}
+        description={`${doc.bomName} · recipe version ${doc.bomVersion}${!editable && shiftLine(doc) ? ` · ${shiftLine(doc)}` : ''}${!editable && doc.retort ? ` · ${doc.retort}${doc.retortCycle ? `, cycle ${doc.retortCycle}` : ''}` : ''} · ${requested || (draft && ahead) ? `asked by ${doc.createdBy?.name || 'someone'}` : draft ? `started by ${doc.createdBy?.name || 'someone'}` : doc.postedBy ? `posted by ${doc.postedBy.name} on ${fmtPaperDate(doc.postedAt)}` : `started by ${doc.createdBy?.name || 'someone'}`}`}
       >
-        <PaperStatus kind="batch" status={doc.status} />
+        {draft && ahead ? <Chip tone="info" icon={PackageCheck}>Material ready</Chip> : <PaperStatus kind="batch" status={doc.status} />}
         {signOff === 'pending' && <Chip tone="warn" icon={Clock}>To sign off</Chip>}
         {signOff === 'approved' && <Chip tone="good" icon={Check}>Signed off</Chip>}
       </PageHeader>
 
       <div className="space-y-4">
+        {draft && ahead && (
+          <Alert className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+            <Clock className="h-4 w-4" />
+            <AlertDescription>
+              This batch is for {formatDate(doc.date)}. Its material is ready in the <Link to="/plant/floor" className="font-medium underline underline-offset-2">Day Store</Link>. It can be filled in and finished on that day.
+            </AlertDescription>
+          </Alert>
+        )}
         {requested && (
           <Alert className="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
             <Hourglass className="h-4 w-4" />
             <AlertDescription>
-              Waiting for the RM store to give the material{doc.startIndent?.number ? ` (${doc.startIndent.number})` : ''}. This batch can be filled in only after the store gives it.
+              Waiting for the RM store to give the material{doc.startIndent?.number ? ` (${doc.startIndent.number})` : ''}. {ahead ? `The batch is for ${formatDate(doc.date)} and can be filled in on that day.` : 'This batch can be filled in only after the store gives it.'}
               {hasDesk(user, 'stores') && (
                 <> <Link to="/plant/material-requests" className="font-medium underline underline-offset-2">Give it from Material for Production</Link>.</>
               )}
@@ -955,8 +969,8 @@ export function BatchForm() {
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
-                <CardTitle>{requested ? 'Material asked for' : 'What was used'}</CardTitle>
-                <CardDescription>{editable ? 'The recipe quantities are filled in. Change only what was really different.' : requested ? 'What production asked the RM store for to start this batch.' : 'Taken off the production floor, oldest batch first.'}</CardDescription>
+                <CardTitle>{requested ? 'Material asked for' : ahead ? 'Material kept ready' : 'What was used'}</CardTitle>
+                <CardDescription>{editable ? 'The recipe quantities are filled in. Change only what was really different.' : requested ? 'What production asked the RM store for to start this batch.' : ahead ? 'What the batch will use. It is in the Day Store.' : 'Taken from the Day Store, oldest batch first.'}</CardDescription>
               </div>
               {editable && (
                 <Button type="button" variant="outline" size="sm" className="h-10" onClick={() => setUses((us) => us.map((u) => (u.recipe ? { ...u, qty: String(planned(u)) } : u)))}>
@@ -1193,8 +1207,8 @@ export function BatchForm() {
           <Button type="button" disabled={Boolean(busy)} onClick={() => checkPost() && setDialog('post')}><PackageCheck className="h-4 w-4" /> Post batch</Button>
         </ActionBar>
       )}
-      {requested && meta?.canMake && (
-        <ActionBar note="The batch starts once the RM store gives the material.">
+      {(requested || (draft && ahead)) && meta?.canMake && (
+        <ActionBar note={ahead ? 'The batch can be finished only on its own day.' : 'The batch starts once the RM store gives the material.'}>
           <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={Boolean(busy)} onClick={() => setDialog('cancel')}>Cancel batch</Button>
         </ActionBar>
       )}
@@ -1233,7 +1247,7 @@ export function BatchForm() {
         open={dialog === 'cancel'}
         onOpenChange={(v) => !v && setDialog('')}
         title={`Cancel batch ${doc.number}?`}
-        description={requested ? 'The request to the RM store is withdrawn. No stock moves, and the number is not used again.' : 'For a batch that was started but not made. Its material goes back to the RM store, unless another batch has used some of it: then it stays on the production floor. The number is not used again.'}
+        description={requested ? 'The request to the RM store is withdrawn. No stock moves, and the number is not used again.' : 'For a batch that was started but not made. Its material goes back to the RM store, unless another batch has used some of it: then it stays in the Day Store. The number is not used again.'}
         label="Why"
         confirmLabel="Cancel batch"
         variant="destructive"

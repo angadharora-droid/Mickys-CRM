@@ -90,10 +90,11 @@ const pmsVendorRateSchema = z.object({
   item: objectId,
   rate: num(z.number().positive('Enter the rate')),
   validFrom: day,
+  validTo: day,
   moq: optNum(),
   leadDays: optNum(z.number().int().min(0).max(365)),
   note: text(200),
-});
+}).refine((b) => b.validTo >= b.validFrom, { path: ['validTo'], message: 'The To date cannot be before the From date' });
 
 // ---------- Recipes ----------
 // SFG recipe: what so many kilos take, and the pouch sizes it is filled into
@@ -380,6 +381,12 @@ const pmsPlanSaveSchema = z.object({
 });
 // One day of the plan: everything cooked on it.
 const pmsPlanDaySchema = z.object({ rows: z.array(z.object({ bom: objectId, kg: dayKg })).max(200) });
+// The days management answers on, each with what it saw planned there (`sig`).
+const daySig = z.string().min(1, 'Refresh the page and look at the day again').max(20000);
+const pmsPlanDaysApproveSchema = z.object({
+  days: z.array(z.object({ date: z.string().refine(isDayKey, 'That is not a day'), sig: daySig })).min(1, 'Choose a day to approve').max(31),
+});
+const pmsPlanDayReturnSchema = z.object({ sig: daySig, note: text(300) });
 
 // ---------- Settings ----------
 // A short list of names, no blanks and no repeats.
@@ -467,7 +474,7 @@ const pmsDayReopenSchema = z.object({
   note: z.string().trim().min(3, 'Say what was missed, so the day can be reopened').max(300),
 });
 
-const pmsVendorRatesQuery = idFilters('vendor', 'item');
+const pmsVendorRatesQuery = idFilters('vendor', 'item').extend({ on: blankOr(day) });
 const pmsPosQuery = idFilters('vendor');
 const pmsGrnsQuery = idFilters('po');
 const pmsSlipsQuery = idFilters('indent');
@@ -492,6 +499,6 @@ module.exports = {
   pmsMaterialIndentSchema, pmsReturnSchema,
   pmsBatchStartSchema, pmsBatchSchema, pmsPackingSchema, pmsOutSchema,
   pmsCountStartSchema, pmsCountSaveSchema, pmsCountRecountSchema,
-  pmsPlanStartSchema, pmsPlanSaveSchema, pmsPlanDaySchema,
+  pmsPlanStartSchema, pmsPlanSaveSchema, pmsPlanDaySchema, pmsPlanDaysApproveSchema, pmsPlanDayReturnSchema,
   pmsDayCloseSchema, pmsDayReopenSchema,
 };

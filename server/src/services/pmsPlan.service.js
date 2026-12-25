@@ -9,6 +9,7 @@ const SalesOrder = require('../models/SalesOrder');
 const ProductionPlan = require('../models/ProductionPlan');
 const Setting = require('../models/Setting');
 const stock = require('./pmsStock.service');
+const floor = require('./pmsFloor.service');
 const { istDateKey } = require('../utils/istDate');
 const { round2, round3, nameKey, dayToDate } = require('../config/pms');
 
@@ -52,6 +53,7 @@ const daysOf = (month) => {
 };
 const isSunday = (dayKey) => new Date(`${dayKey}T00:00:00.000Z`).getUTCDay() === 0;
 const today = () => istDateKey(new Date());
+const nextDay = (day) => new Date(dayToDate(day).getTime() + 86400000).toISOString().slice(0, 10);
 const currentMonth = () => today().slice(0, 7);
 
 /**
@@ -175,11 +177,12 @@ async function availability(itemIds) {
   const blank = () => ({ inStore: 0, onFloor: 0, inQc: 0, onOrder: 0, onIndent: 0 });
   const map = new Map(itemIds.map((id) => [String(id), blank()]));
   if (!itemIds.length) return map;
-  const [held, indents, orders] = await Promise.all([
+  const [held, indents, orders, kept] = await Promise.all([
     // Expired material is not there to make anything with.
     stock.balances({ items: itemIds, locations: ['rm_store', 'floor', 'qc_hold'], skipExpired: true }),
     PmsIndent.find({ kind: 'purchase', status: { $in: ['open', 'pending'] }, 'lines.item': { $in: itemIds } }).select('lines').lean(),
     PmsPo.find({ status: { $in: ['draft', 'pending', 'approved'] }, 'lines.item': { $in: itemIds } }).select('lines').lean(),
+    floor.keptForBatches(),
   ]);
   const add = (id, field, qty) => {
     const row = map.get(String(id));
@@ -187,6 +190,9 @@ async function availability(itemIds) {
   };
   const FIELD = { rm_store: 'inStore', floor: 'onFloor', qc_hold: 'inQc' };
   for (const b of held) add(b.item, FIELD[b.location], b.qty);
+  // What the Day Store keeps for batches already started is not there for the
+  // rest of the plan: the plan's need leaves those batches out as well.
+  for (const [id, row] of map) row.onFloor = round3(Math.max(0, row.onFloor - floor.keptQty(kept, id)));
   for (const d of indents) for (const l of d.lines) add(l.item, 'onIndent', Math.max(0, l.qty - l.orderedQty));
   for (const d of orders) for (const l of d.lines) add(l.item, 'onOrder', Math.max(0, l.qty - (l.receivedQty || 0)));
   return map;
@@ -870,6 +876,42 @@ async function materialFor(plan, from, to) {
     .sort((x, y) => (y.short > 0) - (x.short > 0) || x.item.name.localeCompare(y.item.name));
 }
 
+/** What is cooked on each day, written out: the same text means the same products and kilos. */
+function daySigs(plan) {
+  const byDay = new Map();
+  for (const d of plan.days || []) {
+    if (!(d.kg > 0)) continue;
+    if (!byDay.has(d.date)) byDay.set(d.date, []);
+    byDay.get(d.date).push(`${d.bomRoot}:${round3(d.kg)}`);
+  }
+  return new Map([...byDay].map(([date, list]) => [date, list.sort().join('|')]));
+}
+
+/**
+ * How each planned day of an approved plan stands with management (user,
+ * 2026-12-25: the daily plan is approved too): 'approved', 'returned' or
+ * 'waiting'. An answer given for other products or kilos no longer counts.
+ */
+function dayStates(plan) {
+  const out = new Map();
+  if (plan?.status !== 'approved') return out;
+  const answers = new Map((plan.dayDecisions || []).map((d) => [d.date, d]));
+  for (const [date, sig] of daySigs(plan)) {
+    const a = answers.get(date);
+    out.set(date, a && a.sig === sig ? { status: a.status, sig, note: a.note || '', by: a.by || null, at: a.at || null } : { status: 'waiting', sig });
+  }
+  return out;
+}
+
+/** Writes management's answer on days of the plan; the caller saves it. */
+function decideDays(plan, dates, status, user, note = '') {
+  const sigs = daySigs(plan);
+  const at = new Date();
+  const given = dates.filter((date) => sigs.has(date)).map((date) => ({ date, status, sig: sigs.get(date), note, by: user._id, at }));
+  plan.dayDecisions = [...(plan.dayDecisions || []).filter((d) => !dates.includes(d.date) && sigs.has(d.date)), ...given]
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
 /** A few hundred grams off the planned figure is not work left to do. */
 const leftOver = (planned, left) => (left > Math.max(0.0005, Math.min(1, planned * 0.02)) ? round3(left) : 0);
 
@@ -877,13 +919,18 @@ const leftOver = (planned, left) => (left > Math.max(0.0005, Math.min(1, planned
  * The floor's list for a day, in kilos: per recipe, what is planned for that
  * day, what earlier days of the month left over, and what is started. A batch
  * is started from this list — `leftKg` is what may still be started, in one
- * go (user, 2026-12-19: 600 kg is made at once, not as six batches).
+ * go (user, 2026-12-19: 600 kg is made at once, not as six batches). Only
+ * days management approved are on it; `today` says how this day stands. For a
+ * day still to come only its own kilos count: what today has not made yet may
+ * still be made today.
  */
 async function dayBoard(day = today()) {
   const PmsPlan = require('../models/PmsPlan');
   const plan = inKilos(await PmsPlan.findOne({ month: day.slice(0, 7), status: 'approved' }).lean());
-  if (!plan) return { plan: null, date: day, targets: [] };
-  const { rows } = await startedByDay(`${plan.month}-01`, day);
+  if (!plan) return { plan: null, date: day, targets: [], today: null };
+  const states = dayStates(plan);
+  const from = day > today() ? day : `${plan.month}-01`;
+  const { rows } = await startedByDay(from, day);
   const recipes = new Map(plan.recipes.map((r) => [String(r.bomRoot), r]));
   const board = new Map();
   const line = (root) => {
@@ -891,7 +938,7 @@ async function dayBoard(day = today()) {
     return board.get(root);
   };
   const bump = (map, key, kg) => map.set(key, round3((map.get(key) || 0) + kg));
-  for (const d of plan.days) if (d.date <= day) bump(line(String(d.bomRoot)).planned, d.date, d.kg);
+  for (const d of plan.days) if (d.date >= from && d.date <= day && states.get(d.date)?.status === 'approved') bump(line(String(d.bomRoot)).planned, d.date, d.kg);
   for (const b of rows) {
     const l = line(String(b.bomRoot));
     const on = b.date.toISOString().slice(0, 10);
@@ -923,11 +970,16 @@ async function dayBoard(day = today()) {
     .filter((t) => t.bom && (t.kg > 0 || t.leftKg > 0 || t.open.length > 0))
     // What other recipes use is cooked first.
     .sort((a, b) => b.loose - a.loose || a.name.localeCompare(b.name));
-  return { plan: { _id: plan._id, number: plan.number, month: plan.month, monthLabel: monthLabel(plan.month) }, date: day, targets };
+  return {
+    plan: { _id: plan._id, number: plan.number, month: plan.month, monthLabel: monthLabel(plan.month) }, date: day, targets,
+    today: states.has(day)
+      ? { status: states.get(day).status, note: states.get(day).note || '', kg: sumKg(plan.days.filter((d) => d.date === day), (d) => d.kg) }
+      : null,
+  };
 }
 
 module.exports = {
-  monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor,
+  monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor, nextDay,
   workOut, typedKilos, keepDays, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
-  materialNeed, materialFor, needForRange, dayBoard, availability,
+  materialNeed, materialFor, needForRange, dayBoard, availability, dayStates, decideDays,
 };

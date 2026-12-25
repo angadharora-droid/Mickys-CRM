@@ -14,12 +14,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ActionBar, BackLink, Chip, Field, PaperStatus, Segmented } from '@/components/plant/PlantBits';
-import { DAY_VIEWS, DayPlan, MonthCalendar, PlaceBoard, WeekPlan, openingDay, standing } from '@/components/plant/PlanDays';
+import { DAY_VIEWS, DayPlan, MonthCalendar, PlaceBoard, WeekPlan, daysToApprove, longDay, openingDay, standing, weekOfPlan } from '@/components/plant/PlanDays';
 import { PlanCheck, PlanSteps, WhatToMake, productLines } from '@/components/plant/PlanSteps';
 import NoteDialog from '@/components/plant/NoteDialog';
 import LoadError, { RecordError } from '@/components/plant/LoadError';
 import {
-  ArrowLeft, ArrowRight, CalendarRange, Check, ChevronRight, Info, Loader2, Plus, Send, TriangleAlert, Undo2,
+  ArrowLeft, ArrowRight, CalendarRange, Check, ChevronRight, Clock, Info, Loader2, Plus, Send, TriangleAlert, Undo2,
 } from 'lucide-react';
 
 const plural = (n, word) => `${fmtQty(n)} ${word}${Number(n) === 1 ? '' : 's'}`;
@@ -231,6 +231,7 @@ export function PlanView() {
   const [leaving, setLeaving] = useState(null); // where the planner was going with a day not saved
   const [busy, setBusy] = useState('');
   const [dialog, setDialog] = useState('');
+  const [backDay, setBackDay] = useState(null); // the day management is sending back
 
   /** Takes the server's copy of the plan as the screen's. */
   const apply = useCallback((payload) => {
@@ -328,6 +329,12 @@ export function PlanView() {
   }, true);
   const onSpread = () => run('spread', () => api.post(`/pms/plans/${id}/spread`));
 
+  // ---- management's answer on the days of an approved plan ----
+  const canDecide = status === 'approved' && Boolean(meta?.canApprove) && !monthOver;
+  const toApprove = status === 'approved' && !monthOver ? daysToApprove(doc) : [];
+  const inView = view === 'week' ? daysToApprove(doc, weekOfPlan(doc, date)) : toApprove;
+  const onApproveDays = (days) => run('day', () => api.post(`/pms/plans/${id}/days/approve`, { days: days.map((d) => ({ date: d.date, sig: d.sig })) }));
+
   // ---- how far the plan is ----
   const stand = standing(doc);
   const leftKg = Math.round(stand.reduce((s, r) => s + Math.max(0, r.left), 0));
@@ -396,6 +403,20 @@ export function PlanView() {
           </AlertDescription>
         </Alert>
       )}
+      {['month', 'week'].includes(view) && inView.length > 0 && (
+        <Alert className={cn('mb-4', WARN_ALERT)}>
+          <Clock className="h-4 w-4" />
+          <AlertTitle>{plural(inView.length, 'day')}{view === 'week' ? ' of this week' : ''} waiting for {canDecide ? 'your' : 'management’s'} approval</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+            <span>Production can start a day only after it is approved.{canDecide ? ' Press a day to look at it.' : ''}</span>
+            {canDecide && (
+              <Button size="sm" disabled={working} onClick={() => setDialog('days')}>
+                <Check className="h-4 w-4" /> {inView.length === 1 ? 'Approve it' : `Approve all ${inView.length} days`}
+              </Button>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
       {status === 'cancelled' && (
         <Alert variant="destructive" className="mb-4">
           <TriangleAlert className="h-4 w-4" />
@@ -433,6 +454,7 @@ export function PlanView() {
       {view === 'day' && (
         <DayPlan
           doc={doc} meta={meta} date={date} canSet={canSet} locked={dirty} saving={busy === 'day'} onDirty={setDayDirty} onDay={openDay}
+          onApprove={canDecide ? onApproveDays : null} onReturn={setBackDay}
           onSave={(rows) => run('day', () => api.put(`/pms/plans/${id}/days/${date}`, { rows }))}
         />
       )}
@@ -470,7 +492,7 @@ export function PlanView() {
       />
       <ConfirmDialog
         open={dialog === 'spread'} onOpenChange={(v) => !v && setDialog('')} title="Spread the days for you?"
-        description="Every product is put on a working day again, also the ones you have put on a day yourself." confirmLabel="Spread the days" variant="default"
+        description={`Every product is put on a working day again, also the ones you have put on a day yourself.${status === 'approved' && !meta.canApprove ? ' The days that change have to be approved again.' : ''}`} confirmLabel="Spread the days" variant="default"
         loading={busy === 'spread'} onConfirm={onSpread}
       />
       <ConfirmDialog
@@ -481,12 +503,23 @@ export function PlanView() {
       <ConfirmDialog
         open={dialog === 'approve'} onOpenChange={(v) => !v && setDialog('')} title={`Approve the plan for ${doc.monthLabel}?`}
         description={
-          `${fmtQty(doc.totals.kg, 'kg')} to cook, ${plural(planned.length, 'product')}. ` +
+          `${fmtQty(doc.totals.kg, 'kg')} to cook, ${plural(planned.length, 'product')}. The days are approved separately, after this. ` +
           (toBuy.length
             ? `An indent for ${plural(toBuy.length, 'item')}${meta.showCost && doc.totals.toBuyValue > 0 ? ` (about ${fmtMoney(doc.totals.toBuyValue)})` : ''} goes to purchase at once.`
             : 'Nothing needs buying, so no indent is raised.')
         }
         confirmLabel="Approve" variant="default" loading={busy === 'approve'} onConfirm={() => run('approve', () => api.post(`/pms/plans/${id}/approve`, {}))}
+      />
+      <ConfirmDialog
+        open={dialog === 'days'} onOpenChange={(v) => !v && setDialog('')} title={inView.length === 1 ? `Approve ${longDay(inView[0].date)}?` : `Approve ${inView.length} days?`}
+        description={`${fmtQty(inView.reduce((s, d) => s + d.kg, 0), 'kg')} to cook${inView.length > 1 ? `, from ${longDay(inView[0].date)} to ${longDay(inView[inView.length - 1].date)}` : ''}. Production can start each day when it comes. A day that is changed later needs approval again.`}
+        confirmLabel="Approve" variant="default" loading={busy === 'day'} onConfirm={() => onApproveDays(inView)}
+      />
+      <NoteDialog
+        open={Boolean(backDay)} onOpenChange={(v) => !v && setBackDay(null)} title={backDay ? `Send ${longDay(backDay.date)} back?` : ''}
+        description="It goes back to planning, and production cannot start it. Say what should change." label="What should change?" placeholder="e.g. Make White Gravy first"
+        required confirmLabel="Send back" loading={busy === 'day'}
+        onConfirm={(note) => run('day', () => api.post(`/pms/plans/${id}/days/${backDay.date}/return`, { sig: backDay.sig, note })).then(() => setBackDay(null))}
       />
       <NoteDialog
         open={dialog === 'return'} onOpenChange={(v) => !v && setDialog('')} title="Send the plan back?"

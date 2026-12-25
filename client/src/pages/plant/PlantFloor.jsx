@@ -4,7 +4,8 @@ import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { formatDate } from '@/lib/utils';
-import { fmtMoney, fmtPaperDate, fmtQty, hasDesk } from '@/lib/plant';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { fmtMoney, fmtPaperDate, fmtQty, hasDesk, todayIst, tomorrowIst } from '@/lib/plant';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -18,31 +19,37 @@ import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import ItemPicker from '@/components/plant/ItemPicker';
 import NoteDialog from '@/components/plant/NoteDialog';
 import LoadError, { RecordError } from '@/components/plant/LoadError';
-import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, ClipboardList, CookingPot, Factory, Gift, Loader2, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, ChevronRight, ClipboardList, CookingPot, Factory, Gift, Loader2, Plus, Trash2, TriangleAlert, Warehouse } from 'lucide-react';
 
 /*
- * Material for production. Production raises a material indent and the
- * material moves from the RM store to the production floor there and then:
- * nobody approves it, the store does not issue it, nobody confirms it. What
- * the floor does not use goes back on a return slip, also at once.
+ * The Day Store: production's own store (the stock place `floor`). Production
+ * asks the RM store for a batch's material on the day or one day before; what
+ * the store gives is kept here until the batch uses it. What is left over goes
+ * back to the RM store on a return slip.
  */
 
 /** The one word a material indent needs. */
-const miStatus = (d) => (d.status === 'cancelled' ? ['neutral', 'Cancelled'] : d.status === 'open' ? ['warn', 'Waiting'] : ['good', 'On the floor']);
+const miStatus = (d) => (d.status === 'cancelled' ? ['neutral', 'Cancelled'] : d.status === 'rejected' ? ['bad', 'Not given'] : ['open', 'pending'].includes(d.status) ? ['warn', 'Waiting'] : ['good', 'Given']);
 const slipStatus = (s) => (s.status === 'cancelled' ? ['bad', 'Cancelled'] : ['good', 'Done']);
 const itemsText = (lines) => lines.filter((l) => l.item || l.name).map((l) => `${l.item?.name || l.name} ${fmtQty(l.qty, l.item?.unit || l.unit)}`).join(', ');
 
 // ---------------------------------------------------------------------------
-// The floor's page
+// The Day Store's page
 // ---------------------------------------------------------------------------
 
 /** Who may raise a wastage or sample note (the server checks the same desks). */
 const NOTE_DESKS = ['stores', 'production', 'qc', 'management'];
+/** The day a batch is for, the way the floor says it. */
+const dayWord = (date) => {
+  const day = String(date).slice(0, 10);
+  return day === todayIst() ? 'today' : day === tomorrowIst() ? 'tomorrow' : formatDate(date);
+};
 const isPouch = (r) => r.item.type === 'sfg' || r.item.type === 'fg';
 
 export default function PlantFloor() {
   const { user } = useAuth();
-  const [stock, setStock] = useState([]);
+  const [material, setMaterial] = useState([]);
+  const [pouches, setPouches] = useState([]);
   const [indents, setIndents] = useState([]);
   const [returns, setReturns] = useState([]);
   const [meta, setMeta] = useState(null);
@@ -53,12 +60,14 @@ export default function PlantFloor() {
   useEffect(() => {
     setLoading(true);
     Promise.all([
+      api.get('/pms/day-store'),
       api.get('/pms/stock', { params: { location: 'floor' } }),
       api.get('/pms/material-indents', { params: { status: 'all' } }),
       api.get('/pms/slips', { params: { kind: 'return', limit: 10 } }),
     ])
-      .then(([floor, asked, back]) => {
-        setStock(floor.data.data.filter((r) => r.qty > 0));
+      .then(([store, floor, asked, back]) => {
+        setMaterial(store.data.data);
+        setPouches(floor.data.data.filter((r) => r.qty > 0 && isPouch(r)));
         setIndents(asked.data.data.slice(0, 30));
         setMeta(asked.data.meta);
         setReturns(back.data.data);
@@ -68,22 +77,20 @@ export default function PlantFloor() {
       .finally(() => setLoading(false));
   }, [reload]);
 
-  const material = stock.filter((r) => !isPouch(r));
-  const pouches = stock.filter(isPouch);
   const canNote = hasDesk(user, ...NOTE_DESKS);
 
   return (
     <div>
-      <PageHeader title="Material on the Floor" description="What is on the production floor now: material taken from the RM store when a batch was started and not used yet, and pouches a batch rejected or QC kept.">
-        {meta?.canReturn && material.length > 0 && (
-          <Button asChild variant="outline"><Link to="/plant/returns/new"><ArrowDownToLine className="h-4 w-4" /> Return to store</Link></Button>
+      <PageHeader title="Day Store" description="Material the RM store gave for the batches of today and tomorrow. It stays here until the batch uses it.">
+        {meta?.canReturn && material.some((r) => r.qty > 0) && (
+          <Button asChild variant="outline"><Link to="/plant/returns/new"><ArrowDownToLine className="h-4 w-4" /> Return to RM store</Link></Button>
         )}
       </PageHeader>
 
       {loading ? (
         <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-28 w-full" />)}</div>
       ) : error ? (
-        <LoadError what="the production floor" error={error} onRetry={() => setReload((n) => n + 1)} />
+        <LoadError what="the Day Store" error={error} onRetry={() => setReload((n) => n + 1)} />
       ) : (
         <div className="space-y-6">
           {pouches.length > 0 && (
@@ -97,7 +104,7 @@ export default function PlantFloor() {
                   <ul className="divide-y">
                     {pouches.flatMap((r) => r.lots.filter((l) => l.qty > 0).map((l) => {
                       const q = `item=${r.item._id}&from=floor&lot=${l._id || 'any'}&qty=${l.qty}`;
-                      const back = { to: '/plant/floor', label: 'Material on the Floor' };
+                      const back = { to: '/plant/floor', label: 'Day Store' };
                       return (
                         <li key={`${r.item._id}-${l._id}`} className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
                           <div className="min-w-0">
@@ -127,43 +134,66 @@ export default function PlantFloor() {
           )}
 
           <section aria-labelledby="floor-stock">
-            <h2 id="floor-stock" className="mb-2 text-sm font-semibold">Material on the floor now</h2>
-            <Card>
+            <h2 id="floor-stock" className="mb-2 text-sm font-semibold">Material in the Day Store</h2>
+            <Card className="overflow-hidden">
               {material.length === 0 ? (
-                <EmptyState icon={Factory} title="Nothing on the floor" description="Material is taken from the RM store when a batch is started on the Production page. What a batch has not used yet shows here." />
+                <EmptyState icon={Warehouse} title="The Day Store is empty" description="When production asks for material and the RM store gives it, it is kept here until the batch is made." />
               ) : (
                 <CardContent className="p-0">
-                  <ul className="divide-y">
-                    {material.map((r) => (
-                      <li key={r.item._id} className="px-4 py-3 sm:px-5">
-                        <div className="flex items-start justify-between gap-3">
-                          <p className="min-w-0 font-medium leading-snug">{r.item.name} <TypeChip type={r.item.type} className="ml-1 align-middle" /></p>
-                          <p className="shrink-0 font-semibold tabular-nums">{fmtQty(r.qty, r.item.unit)}</p>
-                        </div>
-                        {r.lots.some((l) => l.lotNo) && (
-                          <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                            {r.lots.filter((l) => l.lotNo).map((l) => (
-                              <li key={l._id} className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs">
-                                <span className="font-mono font-medium">{l.lotNo}</span>
-                                <span className="tabular-nums">{fmtQty(l.qty, r.item.unit)}</span>
-                                <ExpiryChip date={l.expiryDate} />
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Material</TableHead>
+                        <TableHead className="text-right">Came in today</TableHead>
+                        <TableHead className="text-right">Used today</TableHead>
+                        <TableHead className="text-right">Here now</TableHead>
+                        <TableHead>Kept for</TableHead>
+                        <TableHead className="text-right">Left over</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {material.map((r) => {
+                        const { unit } = r.item;
+                        const dash = <span className="text-muted-foreground/60">—</span>;
+                        return (
+                          <TableRow key={r.item._id}>
+                            <TableCell>
+                              <p className="font-medium leading-snug">{r.item.name}</p>
+                              {r.item.code && <p className="font-mono text-xs text-muted-foreground">{r.item.code}</p>}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums">{r.cameIn > 0 ? fmtQty(r.cameIn, unit) : dash}</TableCell>
+                            <TableCell className="text-right tabular-nums">{r.used > 0 ? fmtQty(r.used, unit) : dash}</TableCell>
+                            <TableCell className="text-right text-base font-semibold tabular-nums">{fmtQty(r.qty, unit)}</TableCell>
+                            <TableCell>
+                              {r.batches.length === 0 ? <span className="text-sm text-muted-foreground">No batch</span> : (
+                                <ul className="space-y-1">
+                                  {r.batches.map((b) => (
+                                    <li key={b._id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                                      <Link to={`/plant/batches/${b._id}`} className="font-mono font-medium text-primary hover:underline">{b.number}</Link>
+                                      <span className="tabular-nums">{fmtQty(b.qty, unit)}</span>
+                                      <span className="text-xs text-muted-foreground">{dayWord(b.date)}</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                              {r.short > 0 && <p className="mt-1 text-xs font-medium text-amber-700 dark:text-amber-400">{fmtQty(r.short, unit)} less than these batches need. The rest comes from the RM store.</p>}
+                            </TableCell>
+                            <TableCell className="text-right font-semibold tabular-nums">{r.free > 0 ? fmtQty(r.free, unit) : dash}</TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
                 </CardContent>
               )}
             </Card>
           </section>
 
           <section aria-labelledby="floor-asked">
-            <h2 id="floor-asked" className="mb-2 text-sm font-semibold">Material taken for batches</h2>
+            <h2 id="floor-asked" className="mb-2 text-sm font-semibold">Material asked for</h2>
             <Card>
               {indents.length === 0 ? (
-                <EmptyState icon={ClipboardList} title="Nothing taken yet" description="Each time a batch is started, the material it took from the RM store is kept here." />
+                <EmptyState icon={ClipboardList} title="Nothing asked for yet" description="Each time production asks the RM store for material, the paper is kept here." />
               ) : (
                 <CardContent className="p-0">
                   <ul className="divide-y">
@@ -176,7 +206,7 @@ export default function PlantFloor() {
                               <p className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono text-sm font-semibold">{d.number}</span>
                                 <Chip tone={tone}>{label}</Chip>
-                                {d.bomName && <Chip tone="info">{fmtQty(d.batches)} × {d.bomName}</Chip>}
+                                {d.bomName && <Chip tone="info">{d.note || d.bomName}</Chip>}
                               </p>
                               <p className="mt-0.5 truncate text-xs text-muted-foreground">
                                 {formatDate(d.createdAt)} · {d.raisedBy?.name || 'someone'} · {itemsText(d.lines)}
@@ -195,7 +225,7 @@ export default function PlantFloor() {
 
           {returns.length > 0 && (
             <section aria-labelledby="floor-returns">
-              <h2 id="floor-returns" className="mb-2 text-sm font-semibold">Returned to the store</h2>
+              <h2 id="floor-returns" className="mb-2 text-sm font-semibold">Returned to the RM store</h2>
               <Card>
                 <CardContent className="p-0">
                   <ul className="divide-y">{returns.map((s) => <SlipRow key={s._id} s={s} />)}</ul>
@@ -246,7 +276,7 @@ export function MaterialIndentForm() {
 /**
  * A new material indent: pick the recipe and the number of batches and the
  * quantities fill themselves; anything else is added by hand. Saving moves
- * the material to the floor at once.
+ * the material to the Day Store at once.
  */
 function MaterialIndentNew() {
   const navigate = useNavigate();
@@ -337,8 +367,8 @@ function MaterialIndentNew() {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <BackLink to="/plant/floor">Material from Store</BackLink>
-      <PageHeader showTitle title="Material indent" description="Say what production needs. When you save, it moves from the RM store to the production floor at once." />
+      <BackLink to="/plant/floor">Day Store</BackLink>
+      <PageHeader showTitle title="Material indent" description="Say what production needs. When you save, it moves from the RM store to the Day Store at once." />
 
       <div className="space-y-4">
         <Card>
@@ -423,7 +453,7 @@ function MaterialIndentNew() {
       <ActionBar note="The material leaves the RM store as soon as you save.">
         <Button type="button" variant="ghost" onClick={() => navigate(-1)}>Back</Button>
         <Button type="button" disabled={busy} onClick={onSave}>
-          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Factory className="h-4 w-4" />} Move to the floor
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Factory className="h-4 w-4" />} Move to the Day Store
         </Button>
       </ActionBar>
     </div>
@@ -446,7 +476,7 @@ function MaterialIndentView({ id }) {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
-  if (recordError) return <RecordError to="/plant/floor" label="Material on the floor" error={recordError} onRetry={load} />;
+  if (recordError) return <RecordError to="/plant/floor" label="Day Store" error={recordError} onRetry={load} />;
   if (!doc) return <div className="mx-auto max-w-3xl space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-56 w-full" /></div>;
 
   const [tone, label] = miStatus(doc);
@@ -470,7 +500,7 @@ function MaterialIndentView({ id }) {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <BackLink to="/plant/floor">Material from Store</BackLink>
+      <BackLink to="/plant/floor">Day Store</BackLink>
       <PageHeader showTitle title={doc.number} description={`Raised by ${doc.raisedBy?.name || 'someone'} on ${formatDate(doc.createdAt)}`}>
         <Chip tone={tone}>{label}</Chip>
       </PageHeader>
@@ -537,7 +567,7 @@ function MaterialIndentView({ id }) {
 // A return slip
 // ---------------------------------------------------------------------------
 
-/** Handing unused material back: everything on the floor is listed, type what goes back. */
+/** Handing unused material back: everything in the Day Store is listed, type what goes back. */
 export function ReturnNew() {
   const navigate = useNavigate();
   const [rows, setRows] = useState(null);
@@ -562,7 +592,7 @@ export function ReturnNew() {
       .catch((err) => setRecordError(apiError(err)));
   }, []);
   useEffect(load, [load]);
-  if (recordError) return <RecordError to="/plant/floor" label="Material on the floor" error={recordError} onRetry={load} />;
+  if (recordError) return <RecordError to="/plant/floor" label="Day Store" error={recordError} onRetry={load} />;
 
   if (!rows) return <div className="mx-auto max-w-3xl space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-64 w-full" /></div>;
 
@@ -588,23 +618,23 @@ export function ReturnNew() {
 
   const start = () => {
     if (chosen.length === 0) return setError('Enter how much of at least one item is going back');
-    if (over) return setError(`Only ${fmtQty(over.lot.qty, over.item.unit)} of ${over.item.name} is on the floor`);
+    if (over) return setError(`Only ${fmtQty(over.lot.qty, over.item.unit)} of ${over.item.name} is in the Day Store`);
     setError('');
     return setConfirming(true);
   };
 
   return (
     <div className="mx-auto max-w-3xl">
-      <BackLink to="/plant/floor">Material from Store</BackLink>
-      <PageHeader showTitle title="Return to the store" description="Material the floor did not use goes back into the RM store." />
+      <BackLink to="/plant/floor">Day Store</BackLink>
+      <PageHeader showTitle title="Return to the store" description="Material production did not use goes back into the RM store." />
 
       <Card>
         {rows.length === 0 ? (
-          <EmptyState icon={Factory} title="Nothing on the floor to return" description="Only material on the floor that no batch has used can go back." />
+          <EmptyState icon={Factory} title="Nothing to return" description="Only material that is in the Day Store and not used yet can go back." />
         ) : (
           <>
             <CardHeader className="pb-3">
-              <CardTitle>On the floor now</CardTitle>
+              <CardTitle>In the Day Store now</CardTitle>
               <CardDescription>Type a quantity beside what is going back. Leave the rest blank.</CardDescription>
             </CardHeader>
             <CardContent>
@@ -614,7 +644,7 @@ export function ReturnNew() {
                     <div className="min-w-0">
                       <p className="font-medium leading-snug">{r.item.name}</p>
                       <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span className="tabular-nums">{fmtQty(r.lot.qty, r.item.unit)} on the floor</span>
+                        <span className="tabular-nums">{fmtQty(r.lot.qty, r.item.unit)} here</span>
                         {r.lot.lotNo && <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono font-medium text-foreground">{r.lot.lotNo}</span>}
                         <ExpiryChip date={r.lot.expiryDate} />
                       </p>
@@ -648,7 +678,7 @@ export function ReturnNew() {
         open={confirming}
         onOpenChange={setConfirming}
         title="Return this to the store?"
-        description={`${chosen.map((r) => `${r.item.name} ${fmtQty(qty[r.key], r.item.unit)}`).join(', ')} — off the floor, back into the RM Store.`}
+        description={`${chosen.map((r) => `${r.item.name} ${fmtQty(qty[r.key], r.item.unit)}`).join(', ')} — out of the Day Store, back into the RM Store.`}
         confirmLabel="Return"
         variant="default"
         loading={busy}
@@ -679,13 +709,13 @@ export function SlipView() {
   }, [id]);
   useEffect(() => { load(); }, [load]);
 
-  if (recordError) return <RecordError to="/plant/floor" label="Material on the floor" error={recordError} onRetry={load} />;
+  if (recordError) return <RecordError to="/plant/floor" label="Day Store" error={recordError} onRetry={load} />;
   if (!doc) return <div className="mx-auto max-w-3xl space-y-4"><Skeleton className="h-10 w-64" /><Skeleton className="h-56 w-full" /></div>;
 
   const issue = doc.kind === 'issue';
   const mine = String(doc.postedBy?._id) === String(user._id);
   const canCancel = doc.status !== 'cancelled' && (mine || hasDesk(user, 'management'));
-  const home = hasDesk(user, 'production', 'planning') ? { to: '/plant/floor', label: 'Material from Store' } : { to: '/plant/store/rm', label: 'RM Store' };
+  const home = hasDesk(user, 'production', 'planning') ? { to: '/plant/floor', label: 'Day Store' } : { to: '/plant/store/rm', label: 'RM Store' };
   const [tone, label] = slipStatus(doc);
 
   const onCancel = async (why) => {
@@ -705,7 +735,7 @@ export function SlipView() {
   return (
     <div className="mx-auto max-w-3xl">
       <BackLink to={home.to}>{home.label}</BackLink>
-      <PageHeader showTitle title={doc.number} description={`${issue ? 'To the floor' : 'Returned'} by ${doc.postedBy?.name || 'someone'} on ${fmtPaperDate(doc.date)}`}>
+      <PageHeader showTitle title={doc.number} description={`${issue ? 'To the Day Store' : 'Returned'} by ${doc.postedBy?.name || 'someone'} on ${fmtPaperDate(doc.date)}`}>
         <Chip tone={tone}>{label}</Chip>
       </PageHeader>
 
@@ -719,7 +749,7 @@ export function SlipView() {
         <Card>
           <CardHeader className="pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>{issue ? 'Moved to the floor' : 'Returned to the store'}</CardTitle>
+              <CardTitle>{issue ? 'Moved to the Day Store' : 'Returned to the store'}</CardTitle>
               <MoveRoute from={issue ? 'rm_store' : 'floor'} to={issue ? 'floor' : 'rm_store'} />
             </div>
             {doc.indent && (
@@ -765,7 +795,7 @@ export function SlipView() {
         open={cancelling}
         onOpenChange={setCancelling}
         title={`Cancel ${doc.number}?`}
-        description={issue ? 'The material goes back into the RM store. It cannot be cancelled once a batch has used it.' : 'The material goes back onto the floor.'}
+        description={issue ? 'The material goes back into the RM store. It cannot be cancelled once a batch has used it.' : 'The material goes back into the Day Store.'}
         label="Why"
         required
         confirmLabel="Cancel slip"

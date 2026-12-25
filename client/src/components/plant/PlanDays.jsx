@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Chip, NumberField } from '@/components/plant/PlantBits';
 import LoadError from '@/components/plant/LoadError';
-import { ArrowRight, Check, ChevronLeft, ChevronRight, Clock, Flame, Loader2, Plus, TriangleAlert, Wand2, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronLeft, ChevronRight, Clock, Flame, Loader2, Plus, TriangleAlert, Undo2, Wand2, X } from 'lucide-react';
 
 /**
  * The days of a monthly plan, in kilos (user, 2026-12-19): the month as a
@@ -61,14 +61,35 @@ export const standing = (doc) =>
 /** The kilos of each product the days do not hold yet, biggest first. */
 const toPlace = (doc) => standing(doc).filter((r) => r.left > 0.1).sort((a, b) => b.left - a.left);
 
-/** How a planned product stands: made, on the floor, or missed. Nothing for a day still to come. */
-function StandChip({ row, past }) {
+/** How a planned product stands: made, started, or missed. For a day still to come (`ahead`), only whether its material is asked for. */
+function StandChip({ row, past, ahead }) {
   if (row.extra) return <Chip tone="neutral">Not on the plan</Chip>;
   if (row.kg > 0 && row.madeKg + 0.1 >= row.kg) return <Chip tone="good" icon={Check}>Made</Chip>;
-  if (row.startedKg > 0) return <Chip tone="info" icon={Flame}>On the floor</Chip>;
+  if (row.startedKg > 0) return ahead ? <Chip tone="info" icon={Clock}>Material asked</Chip> : <Chip tone="info" icon={Flame}>Started</Chip>;
   if (row.madeKg > 0) return <Chip tone={past ? 'warn' : 'info'}>{kgText(row.madeKg)} made</Chip>;
   if (past) return <Chip tone="warn" icon={Clock}>Not made</Chip>;
   return null;
+}
+
+/** How a planned day of an approved plan stands with management; undefined where nothing is planned or the plan itself is not approved yet. */
+const dayState = (doc, date) => doc.dayStates?.[date];
+/** The days among these that management has not approved, with what is planned on them. */
+export const daysToApprove = (doc, dates) =>
+  Object.entries(doc.dayStates || {})
+    .filter(([date, s]) => s.status === 'waiting' && (!dates || dates.includes(date)))
+    .map(([date, s]) => ({ date, sig: s.sig, kg: sum(doc.days.filter((d) => d.date === date), (d) => d.kg) }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+/** The days of the week a day is in, as far as they are in the plan's month. */
+export const weekOfPlan = (doc, date) => weekDays(date).filter((d) => doc.calendar.some((c) => c.date === d));
+
+const DAY_STATE = {
+  approved: { tone: 'good', icon: Check, label: 'Approved' },
+  waiting: { tone: 'warn', icon: Clock, label: 'To approve' },
+  returned: { tone: 'bad', icon: Undo2, label: 'Sent back' },
+};
+function DayStateChip({ state, className }) {
+  const s = state && DAY_STATE[state.status];
+  return s ? <Chip tone={s.tone} icon={s.icon} className={className}>{s.label}</Chip> : null;
 }
 
 /** The kilos still to be put on a day, product by product. */
@@ -130,7 +151,8 @@ export function MonthCalendar({ doc, meta, onDay, onWeek, picked = '', onPut }) 
                   const rows = rowsOf(doc, date);
                   const kg = sum(rows, (r) => r.kg);
                   const gone = date < today;
-                  const planned = rows.length ? `${plural(rows.length, 'product')}, ${kgText(kg)}` : 'nothing planned';
+                  const state = dayState(doc, date);
+                  const planned = rows.length ? `${plural(rows.length, 'product')}, ${kgText(kg)}${state ? `, ${DAY_STATE[state.status].label.toLowerCase()}` : ''}` : 'nothing planned';
                   return (
                     <td key={date} className={cn('border-r p-0 align-top last:border-r-0', c.off && 'bg-muted/40', date === today && 'bg-primary/5')}>
                       <button
@@ -155,6 +177,7 @@ export function MonthCalendar({ doc, meta, onDay, onWeek, picked = '', onPut }) 
                           </span>
                         ))}
                         {rows.length > 3 && <span className="text-xs text-muted-foreground">+ {rows.length - 3} more</span>}
+                        {!picked && <DayStateChip state={state} className="mt-auto self-start" />}
                         {picked && !gone && <span className="mt-auto flex items-center gap-1 text-xs font-medium text-primary"><Plus className="h-3 w-3" /> Put here</span>}
                       </button>
                     </td>
@@ -433,12 +456,13 @@ export function WeekPlan({ doc, meta, date, canSet, onDay, onWeek, onPlace }) {
                 <div className="border-b px-3 py-2">
                   <p className={cn('text-sm font-semibold', d === today && 'text-primary')}>{dayText(d, { weekday: 'short', day: 'numeric' })}{d === today && ' · Today'}</p>
                   <p className="text-xs tabular-nums text-muted-foreground">{rows.length ? `${kgText(sum(rows, (r) => r.kg))} planned` : 'Nothing planned'}</p>
+                  <DayStateChip state={dayState(doc, d)} className="mt-1" />
                 </div>
                 <ul className="flex-1 space-y-2 px-3 py-2">
                   {rows.map((r) => (
                     <li key={r.root} className="text-sm">
                       <p className="leading-snug">{r.name}</p>
-                      <p className="flex flex-wrap items-center gap-1.5 font-semibold tabular-nums">{kgText(r.kg || r.madeKg || r.startedKg)} <StandChip row={r} past={past} /></p>
+                      <p className="flex flex-wrap items-center gap-1.5 font-semibold tabular-nums">{kgText(r.kg || r.madeKg || r.startedKg)} <StandChip row={r} past={past} ahead={d > today} /></p>
                     </li>
                   ))}
                 </ul>
@@ -492,8 +516,9 @@ function LeftOver({ doc, date, today }) {
 /**
  * The daily plan. The planner sees what is already planned for the day, changes
  * the kilos, adds a product from the ones still to place, and saves the day.
+ * Management approves it here or sends it back; production starts only then.
  */
-export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDirty, onDay, onWeek }) {
+export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDirty, onDay, onApprove, onReturn }) {
   const today = meta?.today;
   const past = date < today;
   const editable = canSet && !past;
@@ -538,10 +563,17 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
   const planned = rows.filter((r) => (editable ? num(r.typed) : r.kg) > 0);
   const total = sum(rows, (r) => (editable ? r.typed : r.kg));
   const anyDone = rows.some((r) => r.madeKg > 0 || r.startedKg > 0);
+  const state = dayState(doc, date);
 
   return (
     <div>
       <WeekBar doc={doc} date={date} today={today} onDay={onDay} onWeek={onDay} days />
+      {state?.status === 'returned' && (
+        <p className="mb-4 flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <Undo2 className="mt-0.5 h-4 w-4 shrink-0" />
+          <span><span className="font-semibold">{state.by?.name || 'Management'} sent this day back:</span> &ldquo;{state.note}&rdquo;. Change the day and save it, and it goes to management again.</span>
+        </p>
+      )}
       <div className={cn('mb-4 grid items-start gap-4', editable && waiting.length > 0 && 'lg:grid-cols-[minmax(0,1fr)_20rem]')}>
         <Card className="overflow-hidden">
           <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
@@ -553,7 +585,7 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
                 {past && ' This day is over, so it cannot be changed.'}
               </CardDescription>
             </div>
-            {dirty && <Chip tone="warn" icon={Clock}>Not saved</Chip>}
+            {dirty ? <Chip tone="warn" icon={Clock}>Not saved</Chip> : <DayStateChip state={state} />}
           </CardHeader>
           <CardContent className="p-0">
             {rows.length > 0 && (
@@ -589,7 +621,7 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
                             ) : <span className="font-semibold tabular-nums">{r.kg > 0 ? kgText(r.kg) : '—'}</span>}
                           </TableCell>
                           {anyDone && <TableCell className="text-right tabular-nums">{r.madeKg > 0 ? kgText(r.madeKg) : <span className="text-muted-foreground">—</span>}</TableCell>}
-                          {(anyDone || past) && <TableCell className="text-right"><StandChip row={r} past={past} /></TableCell>}
+                          {(anyDone || past) && <TableCell className="text-right"><StandChip row={r} past={past} ahead={date > today} /></TableCell>}
                           {editable && (
                             <TableCell>
                               {!r.extra && (
@@ -618,6 +650,21 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
               </div>
             )}
             <LeftOver doc={doc} date={date} today={today} />
+            {state && state.status !== 'approved' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/40 px-4 py-3 sm:px-6">
+                <p className="min-w-0 flex-1 text-sm">
+                  {onApprove
+                    ? dirty ? 'Save your change first. A day you save yourself is approved.' : 'Production can start this day only after you approve it.'
+                    : 'Production can start this day only after management approves it.'}
+                </p>
+                {onApprove && !dirty && (
+                  <div className="flex gap-2">
+                    {state.status === 'waiting' && !past && <Button variant="outline" disabled={locked || saving} onClick={() => onReturn({ date, sig: state.sig })}><Undo2 className="h-4 w-4" /> Send back</Button>}
+                    <Button disabled={locked || saving} onClick={() => onApprove([{ date, sig: state.sig }])}><Check className="h-4 w-4" /> Approve this day</Button>
+                  </div>
+                )}
+              </div>
+            )}
             {editable && (
               <div className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3 sm:px-6">
                 <label className="flex items-center gap-2 text-sm">

@@ -28,7 +28,7 @@ export const LOCATION_LABELS = {
   sfg_store: 'SFG Store',
   fg_store: 'FG Store',
   qc_hold: 'QC hold',
-  floor: 'Production floor',
+  floor: 'Day Store',
   vendor: 'Vendor',
   customer: 'Customer',
   production: 'Production',
@@ -48,7 +48,7 @@ export const STORE_HINTS = {
   sfg_store: 'Loose pouches',
   fg_store: 'Boxed pouches',
   qc_hold: 'Received, waiting for QC',
-  floor: 'Issued to production',
+  floor: 'Ready for production',
 };
 /** The store an item of each type lives in. */
 export const HOME_STORE = { rm: 'rm_store', pm: 'rm_store', sfg: 'sfg_store', fg: 'fg_store' };
@@ -215,6 +215,9 @@ export const fmtPaperDate = (d) => {
 
 /** Today as the value <input type="date"> wants, in the plant's own time (IST). */
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+export const tomorrowIst = () => new Date(Date.now() + 29.5 * 3600 * 1000).toISOString().slice(0, 10);
+/** Is this day (a date from the server) still to come? */
+export const isAhead = (date) => String(date || '').slice(0, 10) > todayIst();
 
 /** A stored date as the value <input type="date"> wants. */
 export const dayInput = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');

@@ -175,6 +175,7 @@ const batchRecipes = asyncHandler(async (req, res) => {
     .populate('ingredients.item', 'name unit type packGrams').populate('outputs.item', 'name unit type packGrams').lean();
   const setting = await Setting.getGlobal();
   const held = await stockOf([...new Set(boms.flatMap((b) => b.ingredients.filter((i) => i.item).map((i) => String(i.item._id))))]);
+  await leaveKept(held);
   // Material a recipe cooks here is made when it runs short, not bought.
   const madeHere = new Set(boms.flatMap((b) => b.outputs.filter((o) => o.item).map((o) => String(o.item._id))));
   res.json({
@@ -219,6 +220,12 @@ async function stockOf(itemIds) {
   return out;
 }
 
+/** Takes what the Day Store keeps for batches already started out of `held.floor`: it is not free for another one. */
+async function leaveKept(held) {
+  const kept = await floor.keptForBatches();
+  for (const id of Object.keys(held.floor)) held.floor[id] = round3(Math.max(0, held.floor[id] - floor.keptQty(kept, id)));
+}
+
 // GET /api/pms/batches/:id
 const getBatch = asyncHandler(async (req, res) => {
   const doc = await PmsBatch.findById(req.params.id).populate(BATCH_REFS);
@@ -245,25 +252,50 @@ const getBatch = asyncHandler(async (req, res) => {
 
 /**
  * The floor starts only what the plan asks for: today's kilos and what
- * earlier days left over. Anything else is the production head's call.
+ * earlier days left over, on days management approved. Anything else is the
+ * production head's call. Material for a batch may be asked for one day
+ * before it is made (user, 2026-12-25) — nobody asks earlier than that.
  */
 async function assertPlanned(user, bom, date, kg) {
-  if (isHead(user)) return;
   const today = planner.today();
-  if (date !== today) throw ApiError.badRequest('A batch is started on the day it is made — today');
-  const board = await planner.dayBoard(today);
+  const ahead = date === planner.nextDay(today);
+  if (date > today && !ahead) throw ApiError.badRequest('Material can be asked for only one day before the batch is made');
+  if (isHead(user)) return;
+  if (date !== today && !ahead) throw ApiError.badRequest('A batch is started on the day it is made, and its material is asked for that day or one day before');
+  const when = ahead ? 'tomorrow' : 'today';
+  const board = await planner.dayBoard(date);
   const target = board.targets.find((t) => String(t.bomRoot) === String(bom.rootId));
+  if (board.today && board.today.status !== 'approved' && !(target?.leftKg > 0)) {
+    throw ApiError.badRequest(
+      board.today.status === 'returned'
+        ? `Management sent ${when}'s plan back for changes. ${ahead ? 'Material can be asked for' : 'Production can start'} once it is changed and approved.`
+        : `${ahead ? "Tomorrow's" : "Today's"} plan is waiting for management to approve it. ${ahead ? 'Material can be asked for' : 'Production can start'} after that.`
+    );
+  }
   if (!target || !(target.leftKg > 0)) {
     throw ApiError.badRequest(
       target
         ? `Everything planned of ${bom.name} is already started. Ask the production head if more is needed.`
-        : `${bom.name} is not on the plan for today. Ask the production head to start it.`
+        : `${bom.name} is not on the plan for ${when}. Ask the production head to start it.`
     );
   }
   if (kg > target.leftKg + EPS) {
-    throw ApiError.badRequest(`Only ${target.leftKg} kg of ${bom.name} is left to start today, not ${kg} kg. Ask the production head to plan more.`);
+    throw ApiError.badRequest(`Only ${target.leftKg} kg of ${bom.name} is left to start ${ahead ? 'for tomorrow' : 'today'}, not ${kg} kg. Ask the production head to plan more.`);
   }
 }
+
+/**
+ * A batch asked for a day ahead only gets its material ready. It is filled in
+ * and finished on its own day, not before (user, 2026-12-25).
+ */
+function assertItsDay(batch, date) {
+  const day = batch.date.toISOString().slice(0, 10);
+  if (day > planner.today()) {
+    throw ApiError.badRequest(`${batch.number} is for ${dayText(day)}. Its material can be kept ready in the Day Store, but the batch is filled in and finished only on that day`);
+  }
+  if (date > planner.today()) throw ApiError.badRequest('A batch cannot be dated on a day that has not come yet');
+}
+const dayText = (day) => day.split('-').reverse().join('-');
 
 /** Pouches are opened whole: what a recipe takes of one is rounded up. */
 const usedQty = (item, qty) => (item?.type === 'sfg' ? Math.ceil(round3(qty) - EPS) : round3(qty));
@@ -323,6 +355,7 @@ const startBatch = asyncHandler(async (req, res) => {
     // The store gives what it has; only when it is short does material left
     // on the floor from an earlier batch make up the rest. Nothing moves yet.
     const held = await stockOf(uses.map((u) => u.item));
+    await leaveKept(held);
     const take = [];
     for (const u of uses) {
       if (!(u.qty > 0)) continue;
@@ -342,7 +375,7 @@ const startBatch = asyncHandler(async (req, res) => {
       if (inStore + onFloor + EPS < u.qty) {
         const madeHere = await PmsBom.exists({ status: 'active', 'outputs.item': item._id });
         throw ApiError.badRequest(
-          `Not enough ${item.name}: ${inStore} ${item.unit} in the RM store${onFloor > 0 ? ` and ${onFloor} ${item.unit} on the floor` : ''}, ${u.qty} ${item.unit} needed — ${madeHere ? 'make it first' : 'ask purchase for it'}, or enter less`
+          `Not enough ${item.name}: ${inStore} ${item.unit} in the RM store${onFloor > 0 ? ` and ${onFloor} ${item.unit} free in the Day Store` : ''}, ${u.qty} ${item.unit} needed — ${madeHere ? 'make it first' : 'ask purchase for it'}, or enter less`
         );
       }
       const qty = round3(Math.min(u.qty, inStore));
@@ -373,14 +406,17 @@ const startBatch = asyncHandler(async (req, res) => {
     userId: req.user._id, action: slip ? 'PMS_BATCH_REQUESTED' : 'PMS_BATCH_STARTED', entity: 'PmsBatch', entityId: doc._id,
     details: slip
       ? `Asked the RM store for the material of batch ${doc.number} (${bom.name}, ${plannedKg} kg) on ${slip.number}`
-      : `Started batch ${doc.number} (${bom.name}, ${plannedKg} kg) — everything it needs is on the floor`,
+      : `Started batch ${doc.number} (${bom.name}, ${plannedKg} kg) — everything it needs is in the Day Store`,
     ip: req.ip,
   });
+  const ahead = req.body.date > planner.today();
   res.status(201).json({
     success: true,
     message: slip
-      ? `Batch ${doc.number}: material asked from the RM store (${slip.number}). You can start it once the store gives it`
-      : `Batch ${doc.number} started — everything it needs is already on the floor. Print this number on the pouches`,
+      ? `Batch ${doc.number}: material asked from the RM store (${slip.number}). ${ahead ? `The batch can be made on ${dayText(req.body.date)}` : 'You can start it once the store gives it'}`
+      : ahead
+        ? `Batch ${doc.number} is ready for ${dayText(req.body.date)} — everything it needs is already in the Day Store`
+        : `Batch ${doc.number} started — everything it needs is already in the Day Store. Print this number on the pouches`,
     data: doc,
   });
 });
@@ -435,7 +471,7 @@ async function requestedBatch(id) {
 }
 
 // POST /api/pms/batches/:id/give — the RM store gives the batch what it asked
-// for: the material moves to the production floor and the batch is started.
+// for: the material moves to the Day Store and the batch is started.
 const giveMaterial = asyncHandler(async (req, res) => {
   const { doc, slip } = await stock.withStockLock(async () => {
     const batch = await requestedBatch(req.params.id);
@@ -457,7 +493,7 @@ const giveMaterial = asyncHandler(async (req, res) => {
     userId: req.user._id, action: 'PMS_BATCH_MATERIAL_GIVEN', entity: 'PmsBatch', entityId: doc._id,
     details: `Gave the material for batch ${doc.number} (${doc.bomName}) on ${slip.number} — the batch is started`, ip: req.ip,
   });
-  res.json({ success: true, message: `Material for batch ${doc.number} is on the production floor (${slip.number}) — production can start it now`, data: doc });
+  res.json({ success: true, message: `Material for batch ${doc.number} is in the Day Store (${slip.number}) — production can ${doc.date.toISOString().slice(0, 10) > planner.today() ? `make it on ${dayText(doc.date.toISOString().slice(0, 10))}` : 'start it now'}`, data: doc });
 });
 
 // POST /api/pms/batches/:id/refuse — the store cannot give it; the batch is
@@ -506,6 +542,7 @@ function applyRetort(batch, body, retorts) {
 
 /** Writes the form's numbers onto a draft batch (no stock moves yet). */
 async function applyBatchForm(batch, body) {
+  assertItsDay(batch, body.date);
   const bom = await PmsBom.findById(batch.bom);
   const plannedKg = round3(body.plannedKg);
   const scale = bom?.batchSizeKg > 0 ? plannedKg / bom.batchSizeKg : 1;
@@ -689,7 +726,7 @@ const postBatch = asyncHandler(async (req, res) => {
       }
       // Rejected pouches and QC's pouches stay on the production floor. Nothing
       // goes to wastage or samples by itself: someone puts them there on a
-      // wastage or sample note (Material on the Floor).
+      // wastage or sample note (Day Store).
       if (o.rejectedQty > 0) {
         moves.push({ item: item._id, qty: o.rejectedQty, from: 'production', to: 'floor', lot: lot._id, unitCost: lostAt, reason: `Rejected: ${o.rejectReason}` });
         wastageValue += o.rejectedQty * filledCost;
@@ -736,7 +773,7 @@ const postBatch = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     message: `Batch ${batch.number} posted — ${into || 'no good pouch came out'} (yield ${batch.totals.yieldPct}%)${
-      lost > 0 ? `. ${lost} rejected / QC pouches are on the production floor — put them in wastage or samples` : ''
+      lost > 0 ? `. ${lost} rejected / QC pouches are in the Day Store — put them in wastage or samples` : ''
     }. Now fill the batch report`,
     data: presentBatch(batch, req.user),
   });
@@ -787,7 +824,7 @@ const cancelBatch = asyncHandler(async (req, res) => {
     userId: req.user._id, action: 'PMS_BATCH_CANCELLED', entity: 'PmsBatch', entityId: doc._id,
     details: `Cancelled batch ${doc.number} (${doc.bomName})${doc.closeNote ? ` — ${doc.closeNote}` : ''}`, ip: req.ip,
   });
-  const material = back === null ? '' : back ? ' Its material is back in the RM store.' : ' Its material stays on the production floor, as some of it has been used.';
+  const material = back === null ? '' : back ? ' Its material is back in the RM store.' : ' Its material stays in the Day Store, as some of it has been used.';
   res.json({ success: true, message: `Batch ${doc.number} cancelled — its number will not be used again.${material}`, data: doc });
 });
 

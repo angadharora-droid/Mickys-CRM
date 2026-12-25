@@ -160,6 +160,7 @@ router.delete('/grns/:id/files/:fileId', PAPERS, receiving.deleteGrnFile);
 // without the store's say. What is not used goes back on a return slip.
 const FLOOR_ASK = desk('stores', 'management');
 const FLOOR_SLIP = desk('stores', 'production', 'management');
+router.get('/day-store', floor.dayStore);
 router.get('/material-indents', floor.listMaterialIndents);
 router.get('/material-indents/:id', floor.getMaterialIndent);
 router.post('/material-indents', FLOOR_ASK, validate(v.pmsMaterialIndentSchema), floor.createMaterialIndent);
@@ -246,6 +247,8 @@ router.post('/plans', PLANNERS, validate(v.pmsPlanStartSchema), plan.startPlan);
 router.put('/plans/:id', PLANNERS, validate(v.pmsPlanSaveSchema), plan.savePlan);
 router.post('/plans/:id/spread', PLANNERS, plan.spreadPlan);
 router.put('/plans/:id/days/:date', PLANNERS, validate(v.pmsPlanDaySchema), plan.saveDay);
+router.post('/plans/:id/days/approve', MANAGEMENT, validate(v.pmsPlanDaysApproveSchema), plan.approveDays);
+router.post('/plans/:id/days/:date/return', MANAGEMENT, validate(v.pmsPlanDayReturnSchema), plan.returnDay);
 router.get('/plans/:id/material', plan.planMaterial);
 router.post('/plans/:id/submit', PLANNERS, validate(v.pmsPlanSaveSchema), plan.submitPlan);
 router.post('/plans/:id/approve', MANAGEMENT, validate(v.pmsNoteSchema), plan.approvePlan);

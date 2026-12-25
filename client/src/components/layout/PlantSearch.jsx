@@ -10,7 +10,7 @@ const workPages = [
   { to: '/plant/receiving', label: 'Receiving (GRN)', icon: Truck, desks: ['stores', 'purchase', 'management'] },
   { to: '/plant/counts', label: 'Stock count', icon: ClipboardCheck, desks: ['stores', 'management'] },
   { to: '/plant/wastage', label: 'Wastage & samples', icon: Trash2, desks: ['stores', 'production', 'qc', 'management'] },
-  { to: '/plant/floor', label: 'Material on the floor', icon: Factory, desks: ['production', 'planning', 'management'] },
+  { to: '/plant/floor', label: 'Day Store', icon: Factory, desks: ['production', 'planning', 'management'] },
   { to: '/plant/batches', label: 'All batches', icon: Boxes, desks: ['production', 'planning', 'management'] },
   { to: '/plant/opening', label: 'Opening stock', icon: BookOpen, desks: ['stores', 'management'] },
   { to: '/plant/costing', label: 'Costing reports', icon: Scale, desks: ['management', 'accounts'] },

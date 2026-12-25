@@ -56,9 +56,10 @@ export const PLANT_NAV = [
   {
     label: 'Production',
     items: [
-      // All batches, and the material on the floor, open from the Production
-      // page: the material leaves the store when a batch is started there.
+      // All batches open from the Production page.
       { to: '/plant/production', label: 'Production', icon: Flame, desks: ['production', 'planning', 'management'], tab: 17, tabLabel: 'Production', tabDesks: ['production', 'planning'] },
+      // Production's own store: the material the RM store gave for its batches.
+      { to: '/plant/floor', label: 'Day Store', icon: Warehouse, desks: ['production', 'planning', 'management'] },
       { to: '/plant/plan', label: 'Monthly Plan', icon: CalendarRange, desks: ['planning', 'production', 'management'], tab: 15, tabLabel: 'Plan', tabDesks: ['planning'] },
       { to: '/plant/packing', label: 'Packing into Boxes', icon: PackagePlus, desks: ['production', 'planning', 'management'] },
       { to: '/plant/day-report', label: 'Daily Production Report', icon: FileSpreadsheet, desks: ['production', 'planning', 'management', 'accounts'] },
@@ -126,11 +127,11 @@ const OTHER_PAGES = [
   ['/plant/packing/new', 'Pack boxes'],
   ['/plant/recipes/new', 'New recipe'],
   ['/plant/opening/new', 'New opening stock sheet'],
-  ['/plant/floor', 'Material on the Floor'],
+  ['/plant/floor', 'Day Store'],
   ['/plant/material-requests', 'Material for Production'],
-  ['/plant/material-indents', 'Material on the Floor'],
-  ['/plant/returns', 'Material on the Floor'],
-  ['/plant/slips', 'Material on the Floor'],
+  ['/plant/material-indents', 'Day Store'],
+  ['/plant/returns', 'Day Store'],
+  ['/plant/slips', 'Day Store'],
   ['/plant/batches', 'Batches'],
   ['/plant/outs', 'Stock out'],
   ['/plant/costing', 'Costing Reports'],

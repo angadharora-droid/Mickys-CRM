@@ -326,9 +326,10 @@ export function PoForm() {
   const status = isNew ? 'draft' : doc?.status;
   const editable = status === 'draft' && canEdit;
 
-  const loadRates = useCallback(async (vendor) => {
+  /** The vendor's agreed rates on the day of the order. */
+  const loadRates = useCallback(async (vendor, on) => {
     if (!vendor) return {};
-    const res = await api.get('/pms/vendor-rates', { params: { vendor } });
+    const res = await api.get('/pms/vendor-rates', { params: { vendor, on } });
     const map = {};
     for (const r of res.data.data) map[r.item._id] = r.rate;
     setRateList(map);
@@ -380,7 +381,7 @@ export function PoForm() {
           indent: l.indent || null, indentLine: l.indentLine ? String(l.indentLine) : '',
         })));
         setErrors({});
-        await Promise.all([loadFormData(), loadRates(d.vendor?._id)]);
+        await Promise.all([loadFormData(), loadRates(d.vendor?._id, dayInput(d.date))]);
       }
     } catch (err) {
       setRecordError(apiError(err));
@@ -420,8 +421,22 @@ export function PoForm() {
     const chosen = vendorOptions.find((v) => v._id === next);
     if (!paymentTerms.trim() || paymentTerms === (before?.paymentTerms || '')) setPaymentTerms(chosen?.paymentTerms || '');
     try {
-      const map = await loadRates(next);
+      const map = await loadRates(next, date);
       setLines((ls) => ls.map((l) => (l.item ? { ...l, rate: map[l.item._id] ?? '' } : l)));
+    } catch (err) {
+      toast.error(apiError(err));
+    }
+  };
+
+  /** Another day can mean another agreed rate. A rate typed by hand stays. */
+  const chooseDate = async (next) => {
+    setDate(next);
+    setErrors((er) => ({ ...er, date: undefined }));
+    if (!vendorId || !/^20\d\d-\d\d-\d\d$/.test(next)) return;
+    const was = rateList;
+    try {
+      const map = await loadRates(vendorId, next);
+      setLines((ls) => ls.map((l) => (l.item && (l.rate === '' || Number(l.rate) === was[l.item._id]) ? { ...l, rate: map[l.item._id] ?? '' } : l)));
     } catch (err) {
       toast.error(apiError(err));
     }
@@ -453,7 +468,7 @@ export function PoForm() {
     if (!vendorId || !l.item) return null;
     const list = rateList[l.item._id];
     const unit = l.item.unit;
-    if (!(list > 0)) return { warn: true, text: 'No agreed rate with this vendor' };
+    if (!(list > 0)) return { warn: true, text: 'No agreed rate with this vendor on the order date' };
     const rate = Number(l.rate);
     if (!(rate > 0)) return { text: `Agreed rate ${money(list)}/${unit}` };
     const tolerance = (limits?.rateTolerancePct || 0) / 100;
@@ -661,7 +676,7 @@ export function PoForm() {
                 <Field label="Order date" htmlFor="po-date" required error={errors.date}>
                   <Input
                     id="po-date" type="date" className="h-11 sm:h-10" value={date}
-                    onChange={(e) => { setDate(e.target.value); setErrors((er) => ({ ...er, date: undefined })); }} aria-invalid={Boolean(errors.date)}
+                    onChange={(e) => chooseDate(e.target.value)} aria-invalid={Boolean(errors.date)}
                   />
                 </Field>
                 <Field label="Deliver by" htmlFor="po-expectedDate" error={errors.expectedDate} hint="Prints on the order. The store sees it as the day to expect the delivery.">

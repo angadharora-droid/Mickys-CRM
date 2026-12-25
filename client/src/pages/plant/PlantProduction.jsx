@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
-import { fmtQty } from '@/lib/plant';
+import { fmtQty, isAhead } from '@/lib/plant';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Chip } from '@/components/plant/PlantBits';
 import { StartBatchDialog } from '@/pages/plant/PlantBatches';
 import LoadError from '@/components/plant/LoadError';
-import { ArrowRight, CalendarRange, Check, ChevronRight, ClipboardPen, Clock, Factory, Flame, Hourglass, Play } from 'lucide-react';
+import { ArrowRight, CalendarRange, Check, ChevronRight, ClipboardPen, Clock, Flame, Hourglass, PackageCheck, Play, Warehouse } from 'lucide-react';
 
 const kgText = (n) => fmtQty(n, 'kg');
 const longDay = (day) => new Date(`${day}T00:00:00.000Z`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -24,6 +24,8 @@ const longDay = (day) => new Date(`${day}T00:00:00.000Z`).toLocaleDateString('en
  * over from earlier days), and a batch is started by choosing it from that
  * list — all the kilos in one go. Starting a batch asks the RM store for its material; the batch waits
  * until the store gives it, then it is on the go and listed to carry on with.
+ * Tomorrow's list is there only to ask for the material one day before; what
+ * the store gives waits in the Day Store and the batch is finished on its day.
  */
 export default function PlantProduction() {
   const [board, setBoard] = useState(null);
@@ -64,12 +66,18 @@ export default function PlantProduction() {
   const targets = board?.targets || [];
   const planned = targets.filter((t) => t.kg > 0 || t.leftKg > 0);
   const canStart = Boolean(meta?.canStart);
+  const next = meta?.tomorrow || null; // tomorrow's list; null when no approved plan covers it
+  const nextPlanned = (next?.targets || []).filter((t) => t.kg > 0);
+  const nextHeld = next?.today && next.today.status !== 'approved' ? next.today : null;
+  const inProgress = drafts.filter((b) => !isAhead(b.date));
+  const ready = drafts.filter((b) => isAhead(b.date));
+  const held = board?.today && board.today.status !== 'approved' ? board.today : null; // today's plan, not approved yet
 
   return (
     <div>
       <PageHeader title="Production">
         <Button asChild variant="outline" size="sm">
-          <Link to="/plant/floor"><Factory /> Material on the floor</Link>
+          <Link to="/plant/floor"><Warehouse /> Day Store</Link>
         </Button>
         <Button asChild variant="outline" size="sm">
           <Link to="/plant/batches">All batches <ArrowRight /></Link>
@@ -92,6 +100,18 @@ export default function PlantProduction() {
               {meta && <p className="text-sm font-medium text-primary dark:text-amber-200">{longDay(meta.date)}{board && ` · Plan ${board.number}`}</p>}
               <CardDescription>{canStart ? 'Press a product to make it. What is planned is made in one go, as one batch.' : 'Batch status from the approved production plan.'}</CardDescription>
             </CardHeader>
+            {held && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200 sm:px-6">
+                <p className="flex min-w-0 flex-1 items-start gap-2">
+                  <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    <span className="font-semibold">{held.status === 'returned' ? 'Management sent today’s plan back for changes.' : 'Today’s plan is waiting for management to approve it.'}</span>{' '}
+                    {kgText(held.kg)} can be started after that.
+                  </span>
+                </p>
+                <Button asChild variant="outline" size="sm"><Link to={`/plant/plan/${board._id}?view=day&date=${board.date}`}>Open today&rsquo;s plan</Link></Button>
+              </div>
+            )}
             {!board ? (
               <div className="border-t">
                 <EmptyState
@@ -102,7 +122,7 @@ export default function PlantProduction() {
                   <Button asChild variant="outline"><Link to="/plant/plan">Open Monthly Plan</Link></Button>
                 </EmptyState>
               </div>
-            ) : planned.length === 0 ? (
+            ) : planned.length === 0 ? held ? null : (
               <div className="border-t">
                 <EmptyState icon={Check} title="Nothing is planned for today" description="Nothing is planned for today and nothing is left over from earlier days." />
               </div>
@@ -161,6 +181,84 @@ export default function PlantProduction() {
             )}
           </Card>
 
+          {/* ---- tomorrow: only its material is asked for, a day ahead ---- */}
+          {next && (nextHeld || nextPlanned.length > 0) && (
+            <Card className="overflow-hidden">
+              <CardHeader className="pb-3">
+                <CardTitle>Get material ready for tomorrow</CardTitle>
+                <p className="text-sm font-medium text-primary dark:text-amber-200">{longDay(next.date)}</p>
+                <CardDescription>Ask the RM store today. The material waits in the Day Store, and the batch is made and finished tomorrow.</CardDescription>
+              </CardHeader>
+              {nextHeld && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200 sm:px-6">
+                  <p className="flex min-w-0 flex-1 items-start gap-2">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>
+                      <span className="font-semibold">{nextHeld.status === 'returned' ? 'Management sent tomorrow’s plan back for changes.' : 'Tomorrow’s plan is waiting for management to approve it.'}</span>{' '}
+                      Material for {kgText(nextHeld.kg)} can be asked for after that.
+                    </span>
+                  </p>
+                  <Button asChild variant="outline" size="sm"><Link to={`/plant/plan/${next._id}?view=day&date=${next.date}`}>Open tomorrow&rsquo;s plan</Link></Button>
+                </div>
+              )}
+              {nextPlanned.length > 0 && (
+                <CardContent className="border-t p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Product</TableHead>
+                        <TableHead className="text-right">Planned tomorrow</TableHead>
+                        <TableHead className="text-right">Material asked for</TableHead>
+                        <TableHead className="w-64 text-right">To ask</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {nextPlanned.map((t) => (
+                        <TableRow key={t.bomRoot}>
+                          <TableCell>
+                            <p className="text-base font-semibold">{t.name}</p>
+                            {t.loose && <p className="text-xs text-muted-foreground">Used in other recipes — make it first</p>}
+                          </TableCell>
+                          <TableCell className="text-right text-base font-semibold tabular-nums">{kgText(t.kg)}</TableCell>
+                          <TableCell className="text-right tabular-nums">{t.startedKg > 0 ? kgText(t.startedKg) : <span className="text-muted-foreground/60">—</span>}</TableCell>
+                          <TableCell className="text-right">
+                            {t.leftKg > 0 ? (
+                              canStart ? (
+                                <Button variant="outline" onClick={() => setAsking({ ...t, date: next.date })} disabled={!t.bom}>
+                                  <PackageCheck className="h-4 w-4" /> Ask material for {kgText(t.leftKg)}
+                                </Button>
+                              ) : (
+                                <Chip tone="warn" icon={Clock}>{kgText(t.leftKg)} to ask</Chip>
+                              )
+                            ) : (
+                              <Chip tone="good" icon={Check}>All asked for</Chip>
+                            )}
+                            {!t.bom && <p className="mt-1 text-xs text-destructive">Its recipe is not approved</p>}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              )}
+              {ready.length > 0 && (
+                <div className="border-t px-4 py-3 text-sm sm:px-6">
+                  <p className="font-medium">Material is in the Day Store for</p>
+                  <ul className="mt-1.5 flex flex-wrap gap-2">
+                    {ready.map((b) => (
+                      <li key={b._id}>
+                        <Link to={`/plant/batches/${b._id}`} className="inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 hover:bg-muted/40">
+                          <span className="font-mono font-semibold">{b.number}</span>
+                          <span className="text-muted-foreground">{b.bomName} · {fmtQty(b.plannedKg, 'kg')}</span>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Card>
+          )}
+
           {/* ---- asked for, the RM store has not given the material yet ---- */}
           {waiting.length > 0 && (
             <Card className="overflow-hidden border-amber-300/60">
@@ -185,7 +283,7 @@ export default function PlantProduction() {
                         <div className="min-w-0 flex-1">
                           <p className="font-mono text-sm font-semibold">{b.number}</p>
                           <p className="truncate text-xs text-muted-foreground">
-                            {b.bomName} · {fmtQty(b.plannedKg, 'kg')} · asked {formatDate(b.createdAt || b.date)}{b.startIndent?.number ? ` on ${b.startIndent.number}` : ''}
+                            {b.bomName} · {fmtQty(b.plannedKg, 'kg')} · {isAhead(b.date) ? 'for tomorrow · ' : ''}asked {formatDate(b.createdAt || b.date)}{b.startIndent?.number ? ` on ${b.startIndent.number}` : ''}
                           </p>
                         </div>
                         <span className="hidden text-sm font-medium text-muted-foreground sm:block">Waiting for the store</span>
@@ -205,14 +303,14 @@ export default function PlantProduction() {
                 <CardTitle>Batches in progress</CardTitle>
                 <CardDescription>Open a batch to record materials used and pouches filled.</CardDescription>
               </div>
-              <Chip>{drafts.length} in progress</Chip>
+              <Chip>{inProgress.length} in progress</Chip>
             </CardHeader>
             <CardContent className="border-t p-0">
-              {drafts.length === 0 ? (
+              {inProgress.length === 0 ? (
                 <p className="px-6 py-8 text-center text-sm text-muted-foreground">No batch is in progress.</p>
               ) : (
                 <ul className="divide-y">
-                  {drafts.map((b) => (
+                  {inProgress.map((b) => (
                     <li key={b._id}>
                       <Link
                         to={`/plant/batches/${b._id}`}
@@ -291,7 +389,7 @@ export default function PlantProduction() {
         onOpenChange={(v) => !v && setAsking(null)}
         planned={asking ? { bom: asking.bom, name: asking.name, leftKg: asking.leftKg } : null}
         anyKg={Boolean(meta?.canStartUnplanned)}
-        date={meta?.date}
+        date={asking?.date || meta?.date}
       />
       <StartBatchDialog open={unplanned} onOpenChange={setUnplanned} />
     </div>

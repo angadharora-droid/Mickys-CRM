@@ -31,7 +31,9 @@ const LOCATIONS = {
   sfg_store: { label: 'SFG Store', stock: true, store: true },
   fg_store: { label: 'FG Store', stock: true, store: true },
   qc_hold: { label: 'QC hold', stock: true },
-  floor: { label: 'Production floor', stock: true },
+  // The production side's own store: what the RM store gave for the batches of
+  // today and tomorrow, until they use it (user, 2026-12-25).
+  floor: { label: 'Day Store', stock: true },
   vendor: { label: 'Vendor' },
   customer: { label: 'Customer' },
   production: { label: 'Production' },

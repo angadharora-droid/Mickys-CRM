@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
@@ -22,6 +23,18 @@ import LoadError from '@/components/plant/LoadError';
 import { BadgeIndianRupee, CheckCircle2, Loader2, Pencil, Phone, Plus, Search, Store, Trash2, X } from 'lucide-react';
 
 const money = (n) => fmtMoney(n, { paise: true });
+
+const DAY_MS = 86400000;
+const dayOf = (d) => String(d || '').slice(0, 10);
+/** Where a rate stands: its last days are said out loud, so a new one is agreed in time. */
+function RateChip({ rate }) {
+  if (rate.status === 'next') return <Chip tone="info">Starts {formatDate(rate.validFrom)}</Chip>;
+  if (rate.status === 'ended') return rate.latest ? <Chip tone="bad">Ended — set a new rate</Chip> : <Chip>Ended</Chip>;
+  if (!rate.validTo || !rate.latest) return null;
+  const left = Math.round((new Date(dayOf(rate.validTo)) - new Date(todayInput())) / DAY_MS);
+  if (left > 7) return null;
+  return <Chip tone="warn">{left === 0 ? 'Ends today' : left === 1 ? 'Ends tomorrow' : `Ends in ${left} days`}</Chip>;
+}
 
 // ---------------------------------------------------------------------------
 // Add / edit a vendor
@@ -170,7 +183,7 @@ function VendorDialog({ open, vendor, onClose, onSaved }) {
 function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
   const [vendorId, setVendorId] = useState('');
   const [item, setItem] = useState(null);
-  const [form, setForm] = useState({ rate: '', validFrom: todayInput(), moq: '', leadDays: '', note: '' });
+  const [form, setForm] = useState({ rate: '', validFrom: todayInput(), validTo: '', moq: '', leadDays: '', note: '' });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
 
@@ -178,7 +191,7 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
     if (!open) return;
     setVendorId(seed?.vendor?._id || '');
     setItem(seed?.item || null);
-    setForm({ rate: '', validFrom: todayInput(), moq: seed?.moq || '', leadDays: seed?.leadDays || '', note: '' });
+    setForm({ rate: '', validFrom: todayInput(), validTo: '', moq: seed?.moq || '', leadDays: seed?.leadDays || '', note: '' });
     setErrors({});
   }, [open, seed]);
 
@@ -186,9 +199,12 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
     setForm((f) => ({ ...f, [key]: e.target.value }));
     setErrors((er) => (er[key] ? { ...er, [key]: undefined } : er));
   };
-  const current = rates.find((r) => !r.validTo && r.vendor._id === vendorId && r.item._id === item?._id);
-  const others = item ? rates.filter((r) => !r.validTo && r.item._id === item._id && r.vendor._id !== vendorId) : [];
+  const current = rates.find((r) => r.status === 'now' && r.vendor._id === vendorId && r.item._id === item?._id);
+  const others = item ? rates.filter((r) => r.status === 'now' && r.item._id === item._id && r.vendor._id !== vendorId) : [];
   const unit = item?.unit || 'unit';
+  // A rate still running when this one starts ends the day before it.
+  const cuts = current && form.validFrom > dayOf(current.validFrom) && (!current.validTo || form.validFrom <= dayOf(current.validTo));
+  const corrects = current && form.validFrom === dayOf(current.validFrom);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -196,7 +212,9 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
     if (!vendorId) found.vendor = 'Choose the vendor';
     if (!item) found.item = 'Choose the item';
     if (!(Number(form.rate) > 0)) found.rate = 'Enter the rate';
-    if (!form.validFrom) found.validFrom = 'Choose the date the rate starts';
+    if (!form.validFrom) found.validFrom = 'Choose the first day of this rate';
+    if (!form.validTo) found.validTo = 'Choose the last day of this rate';
+    else if (form.validFrom && form.validTo < form.validFrom) found.validTo = 'This is before the From date';
     setErrors(found);
     const first = Object.keys(found)[0];
     if (first) {
@@ -206,7 +224,7 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
     setBusy(true);
     try {
       const res = await api.post('/pms/vendor-rates', {
-        vendor: vendorId, item: item._id, rate: form.rate, validFrom: form.validFrom,
+        vendor: vendorId, item: item._id, rate: form.rate, validFrom: form.validFrom, validTo: form.validTo,
         moq: Number(form.moq) || 0, leadDays: Number(form.leadDays) || 0, note: form.note.trim(),
       });
       toast.success(res.data.message);
@@ -225,7 +243,7 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
         <DialogHeader>
           <DialogTitle>{seed?.item ? 'New rate' : 'Set a rate'}</DialogTitle>
           <DialogDescription>
-            The purchase order picks this rate up by itself. An older rate is kept as history, not overwritten.
+            The purchase order uses this rate from the From date to the To date. Old rates are kept as history.
           </DialogDescription>
         </DialogHeader>
 
@@ -253,9 +271,11 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
               {current && (
                 <p>
                   This vendor&rsquo;s rate now: <span className="font-semibold tabular-nums">{money(current.rate)}/{unit}</span>
-                  <span className="text-muted-foreground"> since {formatDate(current.validFrom)}</span>
+                  <span className="text-muted-foreground"> from {formatDate(current.validFrom)}{current.validTo ? ` to ${formatDate(current.validTo)}` : ', no end date'}</span>
                 </p>
               )}
+              {cuts && <p className="font-medium text-amber-700 dark:text-amber-400">It will end on {formatDate(new Date(new Date(form.validFrom).getTime() - DAY_MS))}, the day before the new rate starts.</p>}
+              {corrects && <p className="font-medium text-amber-700 dark:text-amber-400">It starts on the same day, so it will be replaced by what you enter here.</p>}
               {others.length > 0 && (
                 <p className="text-muted-foreground">
                   Other vendors: {others.slice(0, 3).map((r) => `${r.vendor.name} ${money(r.rate)}`).join(' · ')}
@@ -265,11 +285,14 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Rate" htmlFor="rate-rate" required error={errors.rate} hint="Before GST.">
+            <Field label="Rate" htmlFor="rate-rate" required error={errors.rate} hint="Before GST." className="sm:col-span-2">
               <NumberField id="rate-rate" prefix="₹" unit={`/${unit}`} value={form.rate} onChange={set('rate')} aria-invalid={Boolean(errors.rate)} />
             </Field>
-            <Field label="From" htmlFor="rate-validFrom" required error={errors.validFrom} hint="The date this rate starts.">
+            <Field label="From" htmlFor="rate-validFrom" required error={errors.validFrom} hint="First day of this rate.">
               <Input id="rate-validFrom" type="date" className="h-11 sm:h-10" value={form.validFrom} onChange={set('validFrom')} aria-invalid={Boolean(errors.validFrom)} />
+            </Field>
+            <Field label="To" htmlFor="rate-validTo" required error={errors.validTo} hint="Last day of this rate.">
+              <Input id="rate-validTo" type="date" className="h-11 sm:h-10" value={form.validTo} min={form.validFrom || undefined} onChange={set('validTo')} aria-invalid={Boolean(errors.validTo)} />
             </Field>
             <Field label="Smallest order" htmlFor="rate-moq" hint="Optional.">
               <NumberField id="rate-moq" unit={unit} value={form.moq} onChange={set('moq')} />
@@ -301,13 +324,14 @@ function RateDialog({ open, seed, vendors, rates, onClose, onSaved }) {
 // ---------------------------------------------------------------------------
 
 /**
- * Who the plant buys from, and at what rate. A rate is set once per vendor
- * and item and the purchase order reads it — nobody types a rate on a PO.
+ * Who the plant buys from, and at what rate. A rate is set per vendor and
+ * item, from one date to another, and the purchase order reads it.
  */
 export default function PlantVendors() {
   const { user } = useAuth();
   const seesRates = hasDesk(user, 'purchase', 'accounts', 'planning', 'management');
-  const [tab, setTab] = useState('vendors');
+  const [params] = useSearchParams();
+  const [tab, setTab] = useState(seesRates && params.get('tab') === 'rates' ? 'rates' : 'vendors');
   const [search, setSearch] = useState('');
   const [inactive, setInactive] = useState(false);
   const [vendors, setVendors] = useState([]);
@@ -331,10 +355,10 @@ export default function PlantVendors() {
   }, []);
   const loadRates = useCallback(async () => {
     if (!seesRates) return;
-    const res = await api.get('/pms/vendor-rates', { params: history ? { history: 1 } : {} });
+    const res = await api.get('/pms/vendor-rates', { params: { history: 1 } });
     setRates(res.data.data);
     setCanRate(Boolean(res.data.meta?.canEdit));
-  }, [seesRates, history]);
+  }, [seesRates]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -359,13 +383,14 @@ export default function PlantVendors() {
     [vendors, inactive, search] // eslint-disable-line react-hooks/exhaustive-deps
   );
   const shownRates = useMemo(
-    () => rates.filter((r) => (!onlyVendor || r.vendor._id === onlyVendor._id) && match(`${r.item.name} ${r.item.code} ${r.vendor.name}`)),
-    [rates, onlyVendor, search] // eslint-disable-line react-hooks/exhaustive-deps
+    // Old rates are hidden, but one that ended with nothing after it is not: it needs a new rate.
+    () => rates.filter((r) => (history || r.status !== 'ended' || r.latest) && (!onlyVendor || r.vendor._id === onlyVendor._id) && match(`${r.item.name} ${r.item.code} ${r.vendor.name}`)),
+    [rates, history, onlyVendor, search] // eslint-disable-line react-hooks/exhaustive-deps
   );
   // "Lowest" only means something where more than one vendor quotes the item.
   const quoted = useMemo(() => {
     const n = {};
-    for (const r of rates) if (!r.validTo) n[r.item._id] = (n[r.item._id] || 0) + 1;
+    for (const r of rates) if (r.status === 'now') n[r.item._id] = (n[r.item._id] || 0) + 1;
     return n;
   }, [rates]);
   const activeVendors = vendors.filter((v) => v.isActive);
@@ -574,23 +599,24 @@ export default function PlantVendors() {
                       <p className="font-medium leading-snug">{r.item.name}</p>
                       <p className="mt-0.5 text-sm text-muted-foreground">{r.vendor.name}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">
-                        from {formatDate(r.validFrom)}{r.validTo ? ` to ${formatDate(r.validTo)}` : ''}
+                        {formatDate(r.validFrom)} to {r.validTo ? formatDate(r.validTo) : 'no end date'}
                         {r.leadDays > 0 ? ` · ${r.leadDays} days` : ''}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
-                      <p className={cn('font-semibold tabular-nums', r.validTo && 'text-muted-foreground')}>{money(r.rate)}<span className="text-xs font-normal text-muted-foreground">/{r.item.unit}</span></p>
-                      <div className="mt-1 flex justify-end">
-                        {r.validTo ? <Chip>Ended</Chip> : r.best && quoted[r.item._id] > 1 ? <Chip tone="good">Lowest</Chip> : null}
+                      <p className={cn('font-semibold tabular-nums', r.status === 'ended' && 'text-muted-foreground')}>{money(r.rate)}<span className="text-xs font-normal text-muted-foreground">/{r.item.unit}</span></p>
+                      <div className="mt-1 flex flex-wrap justify-end gap-1">
+                        <RateChip rate={r} />
+                        {r.best && quoted[r.item._id] > 1 && <Chip tone="good">Lowest</Chip>}
                       </div>
                     </div>
                   </div>
-                  {canRate && !r.validTo && (
+                  {canRate && (r.status !== 'ended' || r.latest) && (
                     <div className="mt-2 flex gap-2">
                       <Button size="sm" variant="outline" className="h-10 flex-1" onClick={() => setRateDialog({ seed: r })}>New rate</Button>
-                      <Button size="sm" variant="outline" className="h-10 w-12 px-0" aria-label={`Remove the rate of ${r.item.name} from ${r.vendor.name}`} onClick={() => setRemoving(r)}>
+                      {r.status !== 'ended' && <Button size="sm" variant="outline" className="h-10 w-12 px-0" aria-label={`Remove the rate of ${r.item.name} from ${r.vendor.name}`} onClick={() => setRemoving(r)}>
                         <Trash2 className="h-4 w-4" />
-                      </Button>
+                      </Button>}
                     </div>
                   )}
                 </li>
@@ -605,6 +631,7 @@ export default function PlantVendors() {
                     <TableHead>Vendor</TableHead>
                     <TableHead className="text-right">Rate</TableHead>
                     <TableHead>From</TableHead>
+                    <TableHead>To</TableHead>
                     <TableHead className="hidden text-right lg:table-cell">Smallest order</TableHead>
                     <TableHead className="hidden text-right lg:table-cell">Delivery</TableHead>
                     {canRate && <TableHead className="text-right">Action</TableHead>}
@@ -612,32 +639,37 @@ export default function PlantVendors() {
                 </TableHeader>
                 <TableBody>
                   {shownRates.map((r) => (
-                    <TableRow key={r._id} className={cn(r.validTo && 'text-muted-foreground')}>
+                    <TableRow key={r._id} className={cn(r.status === 'ended' && 'text-muted-foreground')}>
                       <TableCell>
                         <p className="font-medium">{r.item.name}</p>
                         <p className="font-mono text-xs text-muted-foreground">{r.item.code}</p>
                       </TableCell>
-                      <TableCell>{r.vendor.name}</TableCell>
+                      <TableCell>
+                        {r.vendor.name}
+                        {r.note && <span className="block max-w-[220px] truncate text-xs text-muted-foreground" title={r.note}>{r.note}</span>}
+                      </TableCell>
                       <TableCell className="whitespace-nowrap text-right">
                         <span className="font-semibold tabular-nums">{money(r.rate)}</span>
                         <span className="text-xs text-muted-foreground">/{r.item.unit}</span>
-                        {!r.validTo && r.best && quoted[r.item._id] > 1 && <Chip tone="good" className="ml-2">Lowest</Chip>}
+                        {r.best && quoted[r.item._id] > 1 && <Chip tone="good" className="ml-2">Lowest</Chip>}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-sm">
                         {formatDate(r.validFrom)}
-                        {r.validTo && <span className="block text-xs">to {formatDate(r.validTo)}</span>}
-                        {r.note && <span className="block max-w-[220px] truncate text-xs text-muted-foreground" title={r.note}>{r.note}</span>}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-sm">
+                        {r.validTo ? formatDate(r.validTo) : <span className="text-muted-foreground">No end date</span>}
+                        <span className="mt-1 block empty:hidden"><RateChip rate={r} /></span>
                       </TableCell>
                       <TableCell className="hidden text-right tabular-nums lg:table-cell">{r.moq > 0 ? fmtQty(r.moq, r.item.unit) : '—'}</TableCell>
                       <TableCell className="hidden text-right tabular-nums lg:table-cell">{r.leadDays > 0 ? `${r.leadDays} days` : '—'}</TableCell>
                       {canRate && (
                         <TableCell className="text-right">
-                          {!r.validTo && (
+                          {(r.status !== 'ended' || r.latest) && (
                             <div className="flex justify-end gap-2">
                               <Button size="sm" variant="outline" onClick={() => setRateDialog({ seed: r })}>New rate</Button>
-                              <Button size="sm" variant="ghost" className="w-9 px-0 text-muted-foreground hover:text-destructive" aria-label={`Remove the rate of ${r.item.name} from ${r.vendor.name}`} onClick={() => setRemoving(r)}>
+                              {r.status !== 'ended' && <Button size="sm" variant="ghost" className="w-9 px-0 text-muted-foreground hover:text-destructive" aria-label={`Remove the rate of ${r.item.name} from ${r.vendor.name}`} onClick={() => setRemoving(r)}>
                                 <Trash2 className="h-4 w-4" />
-                              </Button>
+                              </Button>}
                             </div>
                           )}
                         </TableCell>
@@ -660,7 +692,7 @@ export default function PlantVendors() {
         open={Boolean(removing)}
         onOpenChange={(v) => !v && setRemoving(null)}
         title="Remove this rate?"
-        description={removing ? `${removing.item.name} from ${removing.vendor.name} at ${money(removing.rate)}/${removing.item.unit}. If there was a rate before it, that one comes back into force.` : ''}
+        description={removing ? `${removing.item.name} from ${removing.vendor.name} at ${money(removing.rate)}/${removing.item.unit}. If it ended an earlier rate, that one applies again.` : ''}
         confirmLabel="Remove rate"
         loading={removeBusy}
         onConfirm={removeRate}

@@ -4,6 +4,8 @@ const PmsItem = require('../models/PmsItem');
 const PmsBom = require('../models/PmsBom');
 const PmsIndent = require('../models/PmsIndent');
 const PmsIssue = require('../models/PmsIssue');
+const PmsMove = require('../models/PmsMove');
+const { istDateKey } = require('../utils/istDate');
 const { getPagination, buildMeta } = require('../utils/pagination');
 const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
@@ -37,7 +39,7 @@ async function checkFloorItems(lines, { unique = true } = {}) {
   for (const line of lines) {
     const item = items.get(line.item);
     if (!item) throw ApiError.badRequest('An item on this paper no longer exists');
-    if (!FLOOR_ITEMS.includes(item.type)) throw ApiError.badRequest(`${item.name} is not raw or packing material — only those are issued to the floor`);
+    if (!FLOOR_ITEMS.includes(item.type)) throw ApiError.badRequest(`${item.name} is not raw or packing material — only those are issued to the Day Store`);
     if (unique) {
       const key = `${line.item}|${line.lot || ''}`;
       if (seen.has(key)) throw ApiError.badRequest(`${item.name} is on this paper twice — add the quantities into one line`);
@@ -147,11 +149,11 @@ const createMaterialIndent = asyncHandler(async (req, res) => {
 
   await logActivity({
     userId: req.user._id, action: 'PMS_MATERIAL_INDENT_RAISED', entity: 'PmsIndent', entityId: doc._id,
-    details: `Material indent ${doc.number} (${slip.number}) — ${plural(doc.lines.length, 'item')} moved to the floor${bom ? ` for ${doc.batches} × ${bom.name}` : ''}`, ip: req.ip,
+    details: `Material indent ${doc.number} (${slip.number}) — ${plural(doc.lines.length, 'item')} moved to the Day Store${bom ? ` for ${doc.batches} × ${bom.name}` : ''}`, ip: req.ip,
   });
   res.status(201).json({
     success: true,
-    message: `${doc.number} done — the material is on the production floor`,
+    message: `${doc.number} done — the material is in the Day Store`,
     data: { ...doc.toObject(), slip: { _id: slip._id, number: slip.number } },
   });
 });
@@ -260,7 +262,7 @@ const cancelSlip = asyncHandler(async (req, res) => {
       if (err.statusCode !== 400) throw err;
       throw ApiError.badRequest(
         doc.kind === 'issue'
-          ? `Some of this material has already been used on the floor, so ${doc.number} cannot be cancelled — return what is left with a return slip`
+          ? `Some of this material has already been used in production, so ${doc.number} cannot be cancelled — return what is left with a return slip`
           : `Some of this material has already left the RM store again, so ${doc.number} cannot be cancelled`
       );
     }
@@ -283,7 +285,43 @@ const cancelSlip = asyncHandler(async (req, res) => {
   res.json({ success: true, message: `${slip.number} cancelled — the stock is back where it was`, data: presentSlip(slip, req.user) });
 });
 
+// GET /api/pms/day-store — production's own store: each raw and packing
+// material in it, what came in and was used today, the batches it is kept for
+// and what no batch needs.
+const dayStore = asyncHandler(async (req, res) => {
+  const today = istDateKey(new Date());
+  const live = { dayKey: today, reversal: false, reversedBy: null };
+  const perItem = (match) => PmsMove.aggregate([{ $match: { ...live, ...match } }, { $group: { _id: '$item', qty: { $sum: '$qty' } } }]);
+  const [held, kept, cameIn, used] = await Promise.all([
+    stock.balances({ locations: ['floor'] }),
+    floorService.keptForBatches(),
+    perItem({ from: 'rm_store', to: 'floor' }),
+    perItem({ from: 'floor', docType: { $in: ['production', 'packing'] } }),
+  ]);
+  const qtyIn = new Map(cameIn.map((r) => [String(r._id), round3(r.qty)]));
+  const qtyUsed = new Map(used.map((r) => [String(r._id), round3(r.qty)]));
+  const here = new Map();
+  for (const b of held) if (b.qty > EPS) here.set(String(b.item), round3((here.get(String(b.item)) || 0) + b.qty));
+  const items = await PmsItem.find({ _id: { $in: [...new Set([...here.keys(), ...qtyIn.keys(), ...qtyUsed.keys()])] }, type: { $in: FLOOR_ITEMS } })
+    .select('code name unit type').sort({ name: 1 }).lean();
+  res.json({
+    success: true,
+    data: items.map((item) => {
+      const id = String(item._id);
+      const qty = here.get(id) || 0;
+      const batches = kept.get(id) || [];
+      const forBatches = floorService.keptQty(kept, id);
+      return {
+        item, qty, cameIn: qtyIn.get(id) || 0, used: qtyUsed.get(id) || 0,
+        batches, free: round3(Math.max(0, qty - forBatches)), short: round3(Math.max(0, forBatches - qty)),
+      };
+    }),
+    meta: { ...floorMeta(req.user), date: today },
+  });
+});
+
 module.exports = {
+  dayStore,
   listMaterialIndents, getMaterialIndent, createMaterialIndent,
   listSlips, getSlip, createReturn, cancelSlip,
 };
