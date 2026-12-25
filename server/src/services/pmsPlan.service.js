@@ -379,7 +379,10 @@ async function workOut(plan, edits = {}) {
       (id) => Math.max(0, (need.get(id) || 0) - about(id))
     );
     const keep = keepOf(bom.expectedWastagePct);
-    const makeKg = outs.length ? typed.get(root) || 0 : 0;
+    // What fills pouches is planned in kilos, also when its pouch is marked not
+    // in use or another recipe fills the same one. Only loose paste is not.
+    const loose = !(bom.outputs || []).some((o) => itemOf.get(String(o.item))?.type === 'sfg');
+    const makeKg = loose ? 0 : typed.get(root) || 0;
     const kg = whole(makeKg + looseKg / keep);
     const plannedKg = round3(kg * keep);
     // Pouches of it other recipes open, beyond what is in the store.
@@ -400,7 +403,7 @@ async function workOut(plan, edits = {}) {
       batchSizeKg: bom.batchSizeKg, expectedWastagePct: bom.expectedWastagePct || 0,
       makeKg, suggestedKg: whole(sumKg(fills, (l) => (l.suggestedMake * l.packGrams) / 1000) / keep),
       kgNeeded: round3(makeKg * keep + looseKg), forCookingKg: round3(looseKg + Math.min(openedKg, makeKg * keep)), kg, plannedKg,
-      loose: !(bom.outputs || []).some((o) => itemOf.get(String(o.item))?.type === 'sfg'),
+      loose,
     });
   }
   // In the order the recipes are listed everywhere else: by name.
@@ -480,6 +483,29 @@ function keepDays(plan, wasKg = new Map()) {
     if (alone && Math.abs(d.kg - was) < 0.1) d.kg = now.get(root);
     return true;
   });
+}
+
+/**
+ * Kilos put on the days of a draft count as kilos to make: a product put on a
+ * day without being in "What to make" left the plan at 0 kg, and it could not
+ * be sent (user, 2026-12-25: "why its not going on step 3"). Raises the
+ * month's kilos to what the days hold and works the plan out again. `roots`
+ * are products just given more on a day; without it only those the month has
+ * nothing of are raised, so a figure the planner lowered stays lowered.
+ * Returns the recipes raised.
+ */
+async function countDays(plan, roots = null) {
+  if (plan.status !== 'draft') return [];
+  const edits = [];
+  for (const r of plan.recipes || []) {
+    const root = String(r.bomRoot);
+    if (r.loose || (roots ? !roots.has(root) : r.kg > 0)) continue;
+    const onDays = sumKg(plan.days.filter((d) => String(d.bomRoot) === root), (d) => d.kg);
+    if (onDays > (r.kg || 0) + 0.1) edits.push({ bom: root, kg: (r.makeKg || 0) + onDays - (r.kg || 0) });
+  }
+  if (!edits.length) return [];
+  await workOut(plan, { recipes: edits });
+  return plan.recipes.filter((r) => edits.some((e) => e.bom === String(r.bomRoot)));
 }
 
 /** A cook that is one of several is put at a round figure: 450 kg, not 427. */
@@ -980,6 +1006,6 @@ async function dayBoard(day = today()) {
 
 module.exports = {
   monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor, nextDay,
-  workOut, typedKilos, keepDays, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
+  workOut, countDays, typedKilos, keepDays, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
   materialNeed, materialFor, needForRange, dayBoard, availability, dayStates, decideDays,
 };

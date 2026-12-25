@@ -103,13 +103,15 @@ const listPlans = asyncHandler(async (req, res) => {
   });
 });
 
-async function loadPlan(id) {
+/** `asStored`: the days are not counted yet, for a save that brings its own kilos (see countDays). */
+async function loadPlan(id, { asStored = false } = {}) {
   const doc = await PmsPlan.findById(id);
   if (!doc) throw ApiError.notFound('Plan not found');
   planner.inKilos(doc);
   // A draft made in pouches opens in kilos, the way plans are made now (user,
   // 2026-12-19). Saved with the planner's next change.
   if (doc.status === 'draft' && doc.recipes.some((r) => r.makeKg === null)) await planner.workOut(doc);
+  if (!asStored) await planner.countDays(doc);
   return doc;
 }
 
@@ -163,22 +165,24 @@ const startPlan = asyncHandler(async (req, res) => {
 // PUT /api/pms/plans/:id — save what the planner typed and work the figures
 // out again from the live stock.
 const savePlan = asyncHandler(async (req, res) => {
-  const doc = await loadPlan(req.params.id);
+  const doc = await loadPlan(req.params.id, { asStored: true });
   if (doc.status !== 'draft') throw ApiError.badRequest(doc.status === 'pending' ? 'This plan is with management — it cannot be changed until it comes back' : 'This plan is closed');
   assertInKilos(req.body);
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
+  await planner.countDays(doc);
   await doc.save();
   await respond(res, doc, req.user, 'Plan saved');
 });
 
 // POST /api/pms/plans/:id/submit — to management.
 const submitPlan = asyncHandler(async (req, res) => {
-  const doc = await loadPlan(req.params.id);
+  const doc = await loadPlan(req.params.id, { asStored: true });
   if (doc.status !== 'draft') throw ApiError.badRequest('This plan has already been sent');
   assertInKilos(req.body);
   if (req.body.note !== undefined) doc.note = req.body.note;
   await planner.workOut(doc, req.body);
+  await planner.countDays(doc);
   if (!(doc.totals.kg > 0)) {
     await doc.save();
     throw ApiError.badRequest('There is nothing to make on this plan — fill in what to make first');
@@ -332,9 +336,12 @@ const saveDay = asyncHandler(async (req, res) => {
     if (rows.has(r.bom)) throw ApiError.badRequest(`${recipes.get(r.bom).name} is on this day twice — put the kilos on one line`);
     if (r.kg > 0) rows.set(r.bom, { date, bomRoot: r.bom, kg: round3(r.kg) });
   }
-  const before = doc.days.filter((d) => d.date === date).reduce((s, d) => s + d.kg, 0);
+  const was = new Map(doc.days.filter((d) => d.date === date).map((d) => [String(d.bomRoot), d.kg]));
+  const before = [...was.values()].reduce((s, kg) => s + kg, 0);
+  const more = new Set([...rows].filter(([root, r]) => r.kg > (was.get(root) || 0)).map(([root]) => root));
   doc.days = [...doc.days.filter((d) => d.date !== date), ...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
   doc.daysSet = true;
+  const raised = await planner.countDays(doc, more);
   if (doc.status === 'approved' && hasDesk(req.user, 'management')) planner.decideDays(doc, [date], 'approved', req.user);
   if (doc.status === 'approved') await planner.feedDayEnd(doc, req.user);
   await doc.save();
@@ -348,7 +355,7 @@ const saveDay = asyncHandler(async (req, res) => {
   const waits = planner.dayStates(doc).get(date)?.status === 'waiting';
   await respond(
     res, doc, req.user,
-    rows.size ? `${istDateLabel(dayToDate(date))} saved — ${plural(rows.size, 'product')}, ${kgText(total)}${waits ? '. Management has to approve it' : ''}` : `Nothing is planned for ${istDateLabel(dayToDate(date))} now`
+    rows.size ? `${istDateLabel(dayToDate(date))} saved — ${plural(rows.size, 'product')}, ${kgText(total)}${waits ? '. Management has to approve it' : ''}${raised.map((r) => `. The month’s plan now has ${kgText(r.kg)} of ${r.name}`).join('')}` : `Nothing is planned for ${istDateLabel(dayToDate(date))} now`
   );
 });
 

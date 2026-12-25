@@ -541,7 +541,7 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
   const elsewhere = (root) => sum(doc.days.filter((d) => d.bomRoot === root && d.date !== date), (d) => d.kg);
   const typedOf = (root) => num(rows.find((r) => r.root === root)?.typed);
   const left = doc.recipes
-    .map((r) => ({ root: r.bomRoot, name: r.name, kg: r.kg, left: r3(r.kg - elsewhere(r.bomRoot) - typedOf(r.bomRoot)) }));
+    .map((r) => ({ root: r.bomRoot, name: r.name, kg: r.kg, loose: r.loose, left: r3(r.kg - elsewhere(r.bomRoot) - typedOf(r.bomRoot)) }));
   const waiting = left.filter((r) => r.left > 0.1).sort((a, b) => b.left - a.left);
   const others = left.filter((r) => !rows.some((x) => x.root === r.root && !x.extra));
 
@@ -603,7 +603,9 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
                   <TableBody>
                     {rows.map((r) => {
                       const month = left.find((x) => x.root === r.root);
-                      const over = editable && month && month.left < -0.1 && num(r.typed) > 0;
+                      // On a draft, more on a day is more to make in the month.
+                      const raises = editable && doc.status === 'draft' && month && !month.loose && month.left < -0.1 && num(r.typed) > r.kg;
+                      const over = editable && !raises && month && month.left < -0.1 && num(r.typed) > 0;
                       const big = editable && maxCook > 0 && num(r.typed) > maxCook;
                       return (
                         <TableRow key={r.root}>
@@ -611,6 +613,7 @@ export function DayPlan({ doc, meta, date, canSet, locked, saving, onSave, onDir
                             <p className="font-medium">{r.name}</p>
                             {big && <p className="text-xs text-amber-700 dark:text-amber-400">More than the {kgText(maxCook)} cooked of one product in a day</p>}
                             {over && <p className="text-xs text-amber-700 dark:text-amber-400">{month.kg > 0 ? <>The days hold {kgText(-month.left)} more than the month&rsquo;s plan of {kgText(month.kg)}</> : <>Not on the month&rsquo;s plan</>}</p>}
+                            {raises && <p className="text-xs text-muted-foreground">Saving puts the month&rsquo;s plan at {kgText(r3(month.kg - month.left))}</p>}
                           </TableCell>
                           <TableCell className="text-right">
                             {editable ? (

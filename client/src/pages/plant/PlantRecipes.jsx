@@ -308,7 +308,7 @@ export function RecipeForm() {
   const [errors, setErrors] = useState({});
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState('');
-  const [confirm, setConfirm] = useState(null); // 'approve' | 'delete'
+  const [confirm, setConfirm] = useState(null); // 'approve' | 'delete' (a draft) | 'deleteAll'
   const [returning, setReturning] = useState(false);
   const [returnNote, setReturnNote] = useState('');
   const keys = useRef(0);
@@ -320,6 +320,8 @@ export function RecipeForm() {
   const canItems = hasDesk(user, 'purchase', 'planning', 'management');
   const status = isNew ? 'draft' : bom?.status;
   const editable = canEdit && status === 'draft';
+  // An approved recipe, with every version of it: admin only.
+  const canDelete = user?.role === 'admin' && !isNew && status !== 'draft';
   const kind = isNew ? kindParam : bom?.kind || 'sfg';
   const isFg = kind === 'fg';
 
@@ -497,6 +499,25 @@ export function RecipeForm() {
     setDirty(false);
     navigate('/plant/recipes', { replace: true });
   });
+
+  const onDeleteAll = async () => {
+    setBusy('deleteAll');
+    try {
+      const res = await api.delete(`/pms/boms/${id}/all`);
+      toast.success(res.data.message);
+      navigate(isFg ? '/plant/recipes?tab=fg' : '/plant/recipes', { replace: true });
+    } catch (err) {
+      toast.error(apiError(err), { duration: 10000 }); // says what uses it: time to read
+      setConfirm(null);
+    } finally {
+      setBusy('');
+    }
+  };
+  const deleteButton = canDelete && (
+    <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" disabled={Boolean(busy)} onClick={() => setConfirm('deleteAll')}>
+      <Trash2 className="h-4 w-4" /> Delete recipe
+    </Button>
+  );
 
   if (recordError) return <RecordError to="/plant/recipes" label="Recipe master" error={recordError} onRetry={load} />;
   if (loading) {
@@ -857,6 +878,7 @@ export function RecipeForm() {
 
       {!editable && status === 'pending' && (
         <ActionBar note={canApprove ? 'Check the quantities against the plant’s own sheet before approving.' : 'Waiting for management to approve this version.'}>
+          {deleteButton}
           {canApprove && (
             <>
               <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={() => setReturning(true)}>
@@ -872,6 +894,7 @@ export function RecipeForm() {
 
       {!editable && status === 'active' && canEdit && (
         <ActionBar>
+          {deleteButton}
           <Button type="button" variant="outline" disabled={Boolean(busy)} onClick={onRevise}>
             {busy === 'revise' && <Loader2 className="h-4 w-4 animate-spin" />} Revise this recipe
           </Button>
@@ -889,6 +912,17 @@ export function RecipeForm() {
         variant="default"
         loading={busy === 'approve'}
         onConfirm={onApprove}
+      />
+      {status === 'archived' && canDelete && <ActionBar>{deleteButton}</ActionBar>}
+
+      <ConfirmDialog
+        open={confirm === 'deleteAll'}
+        onOpenChange={(v) => !v && busy !== 'deleteAll' && setConfirm(null)}
+        title={`Delete ${bom?.name || 'this recipe'}?`}
+        description={`The recipe is removed for good${bom?.versions?.length > 1 ? `, with all ${bom.versions.length} versions` : ''}. It works only if nothing was made with it and no plan has kilos of it; otherwise nothing is deleted and you are told what uses it.`}
+        confirmLabel="Delete recipe"
+        loading={busy === 'deleteAll'}
+        onConfirm={onDeleteAll}
       />
       <ConfirmDialog
         open={confirm === 'delete'}

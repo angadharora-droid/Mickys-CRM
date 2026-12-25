@@ -56,7 +56,7 @@ export function PlanSteps({ step, steps, onStep }) {
 // Step 1: what to make
 // ---------------------------------------------------------------------------
 
-/** The products that can be planned, each with the pouches it is filled into. */
+/** The products that can be planned, each with the pouches it is filled into: none where they are not in use or another recipe fills them. */
 export function productLines(doc) {
   const of = new Map();
   for (const p of doc.products) {
@@ -64,7 +64,7 @@ export function productLines(doc) {
     if (!of.has(p.bomRoot)) of.set(p.bomRoot, []);
     of.get(p.bomRoot).push(p);
   }
-  return doc.recipes.filter((r) => of.has(r.bomRoot)).map((r) => ({ recipe: r, items: of.get(r.bomRoot) }));
+  return doc.recipes.filter((r) => of.has(r.bomRoot) || !r.loose).map((r) => ({ recipe: r, items: of.get(r.bomRoot) || [] }));
 }
 
 /** A figure kept in pouches, over all the sizes of a product, in whole kilos. */
@@ -89,6 +89,7 @@ export function WhatToMake({ doc, make, onType, locked }) {
     ordered: inKg(items, (p) => p.openQty),
     used: inKg(items, (p) => p.forCooking),
     suggested: recipe.suggestedKg,
+    noPouch: items.length === 0,
   })), [doc]);
   const noRecipe = doc.products.filter((p) => p.item && !p.bomRoot);
   const q = search.trim().toLowerCase();
@@ -144,6 +145,7 @@ export function WhatToMake({ doc, make, onType, locked }) {
                       <TableCell className="font-medium leading-snug">
                         {l.name}
                         {l.used > 0 && <span className="block text-xs font-normal text-muted-foreground">Other recipes on this plan use {kgText(l.used)}</span>}
+                        {l.noPouch && <span className="block text-xs font-normal text-amber-700 dark:text-amber-400">Its pouch size is not in use, or another recipe fills the same pouch. Sales and stock are not shown.</span>}
                       </TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{figure(l.sells, l.ordered > 0 && `+ ${kgText(l.ordered)} on order`)}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{figure(l.stock, l.keep > 0 && `keep ${kgText(l.keep)}`)}</TableCell>

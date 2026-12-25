@@ -14,6 +14,7 @@ const { searchRegex } = require('../utils/sanitize');
 const { istDateKey, istDateLabel } = require('../utils/istDate');
 const stock = require('../services/pmsStock.service');
 const itemDelete = require('../services/pmsItemDelete.service');
+const bomDelete = require('../services/pmsBomDelete.service');
 const {
   ITEM_TYPES, HOME_STORE, STOCK_LOCATIONS, hasDesk, canSeeCost, nameKey, round2, round3, dayToDate,
 } = require('../config/pms');
@@ -867,6 +868,17 @@ const deleteBom = asyncHandler(async (req, res) => {
   res.json({ success: true, message: 'Draft deleted' });
 });
 
+// DELETE /api/pms/boms/:id/all — admin only: the whole recipe, approved or
+// not, every version. Only one nothing was made with or is planned from.
+const deleteRecipe = asyncHandler(async (req, res) => {
+  const { bom, versions } = await bomDelete.deleteRecipe(req.params.id);
+  await logActivity({
+    userId: req.user._id, action: 'PMS_BOM_DELETED', entity: 'PmsBom', entityId: bom._id,
+    details: `Deleted recipe "${bom.name}"${versions > 1 ? ` with its ${versions} versions` : ''}`, ip: req.ip,
+  });
+  res.json({ success: true, message: `${bom.name} deleted` });
+});
+
 // ---------------------------------------------------------------------------
 // Plant settings
 // ---------------------------------------------------------------------------
@@ -908,7 +920,7 @@ module.exports = {
   listItems, itemOptions, tallyItemCandidates, getItem, createItem, updateItem, deleteItem, bulkCreateItems,
   listVendors, tallyVendorCandidates, createVendor, updateVendor,
   listVendorRates, setVendorRate, deleteVendorRate,
-  listBoms, getBom, createBom, updateBom, submitBom, approveBom, returnBom, reviseBom, deleteBom,
+  listBoms, getBom, createBom, updateBom, submitBom, approveBom, returnBom, reviseBom, deleteBom, deleteRecipe,
   listQcParameters, updateQcParameters,
   getPmsSettings, updatePmsSettings,
 };

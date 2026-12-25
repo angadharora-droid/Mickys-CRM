@@ -41,15 +41,16 @@ const HOLDERS = [
   [PmsCount, 'stock count', 'number'],
 ];
 
-/** Every path of a model that points at an item, read from its schema so a new field is never missed. */
-function itemPaths(schema, prefix = '') {
+/** Every path of a model that points at `ref`, read from its schema so a new field is never missed. */
+function refPaths(schema, ref, prefix = '') {
   const out = [];
   schema.eachPath((path, type) => {
-    if (type.schema) out.push(...itemPaths(type.schema, `${prefix}${path}.`));
-    else if ((type.options?.ref || type.caster?.options?.ref) === 'PmsItem') out.push(prefix + path);
+    if (type.schema) out.push(...refPaths(type.schema, ref, `${prefix}${path}.`));
+    else if ((type.options?.ref || type.caster?.options?.ref) === ref) out.push(prefix + path);
   });
   return out;
 }
+const itemPaths = (schema) => refPaths(schema, 'PmsItem');
 const naming = (Model, id, extra = {}) => ({ ...extra, $or: itemPaths(Model.schema).map((p) => ({ [p]: id })) });
 
 /** Why the item cannot go, in words; '' when nothing holds it. */
@@ -78,4 +79,4 @@ async function deleteItem(id) {
   });
 }
 
-module.exports = { deleteItem, itemPaths, HOLDERS };
+module.exports = { deleteItem, itemPaths, refPaths, HOLDERS };

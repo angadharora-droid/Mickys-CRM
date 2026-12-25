@@ -95,6 +95,7 @@ router.post('/boms/:id/approve', MANAGEMENT, master.approveBom);
 router.post('/boms/:id/return', MANAGEMENT, validate(v.pmsNoteSchema), master.returnBom);
 router.post('/boms/:id/revise', RECIPES, master.reviseBom);
 router.delete('/boms/:id', RECIPES, master.deleteBom);
+router.delete('/boms/:id/all', authorize('admin'), master.deleteRecipe);
 
 // ---------- Opening stock ----------
 const OPENING = desk('stores', 'management');
