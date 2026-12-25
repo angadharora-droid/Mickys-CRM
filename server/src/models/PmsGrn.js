@@ -8,7 +8,8 @@ const mongoose = require('mongoose');
  *  2. QC checks each line — accepted goes into the store at the order rate,
  *     rejected goes back to the vendor (status `qc_done`).
  *  3. Accounts match order, receipt and the vendor's bill and note the Tally
- *     voucher it was booked under (`accounts.status` pending → booked).
+ *     voucher it was booked under (`accounts.status` pending → booked). Taken
+ *     off the screens on 2026-12-25 (user); what was noted before is kept.
  *
  * One paper carries all three steps so the three-way check is a look at one
  * document, not a hunt across three.

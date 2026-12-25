@@ -99,14 +99,6 @@ const SOURCES = [
     count: () => PmsGrn.countDocuments({ status: 'received' }),
   },
   {
-    key: 'grn_book',
-    desks: ['accounts'],
-    label: 'Purchases to book in Tally',
-    hint: 'Checked by QC — match the bill and book it',
-    to: '/plant/papers',
-    count: () => PmsGrn.countDocuments({ status: 'qc_done', 'accounts.status': 'pending' }),
-  },
-  {
     key: 'orders_to_send',
     desks: ['stores'],
     label: 'Sales orders to dispatch',

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { cn, formatDate, formatBytes } from '@/lib/utils';
-import { HOME_STORE, dayInput, fmtMoney, fmtPaperDate, fmtQty, hasDesk, locationLabel, qcChecksFor, todayIst } from '@/lib/plant';
+import { HOME_STORE, fmtMoney, fmtPaperDate, fmtQty, hasDesk, locationLabel, qcChecksFor } from '@/lib/plant';
 import PageHeader from '@/components/plant/PlantHeader';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import FilePreviewDialog from '@/components/shared/FilePreviewDialog';
@@ -18,7 +18,7 @@ import { ActionBar, BackLink, Chip, ExpiryChip, Field, NumberField, PaperStatus,
 import { RecordError } from '@/components/plant/LoadError';
 import NoteDialog from '@/components/plant/NoteDialog';
 import {
-  Camera, Check, CircleDashed, FileText, Image as ImageIcon, Info, Loader2, ReceiptText, Trash2, TriangleAlert, Undo2, X,
+  Camera, Check, CircleDashed, FileText, Image as ImageIcon, Info, Loader2, Trash2, TriangleAlert, X,
 } from 'lucide-react';
 
 const money = (n) => fmtMoney(n, { paise: true });
@@ -78,10 +78,10 @@ function Steps({ doc }) {
 }
 
 /**
- * One delivery, from the gate to the books. The same paper serves three
- * desks, and each sees its own job on it: the store what it received, QC the
- * form to accept or reject, accounts the three-way check and where to note
- * the Tally voucher. Rates show only to the desks that work with money.
+ * One delivery, from the gate into the store: what the store received, QC's
+ * form to accept or reject it, and the vendor's bill. The purchase is passed
+ * in Tally and not noted here (user, 2026-12-25). Rates show only to the
+ * desks that work with money.
  */
 export default function PlantGrn() {
   const { id } = useParams();
@@ -94,10 +94,9 @@ export default function PlantGrn() {
   const [loading, setLoading] = useState(true);
   const [qc, setQc] = useState({});
   const [qcNote, setQcNote] = useState('');
-  const [book, setBook] = useState({ billNo: '', billDate: '', billAmount: '', tallyVoucherNo: '', note: '' });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState('');
-  const [dialog, setDialog] = useState(null); // qc | cancel | unbook | { file }
+  const [dialog, setDialog] = useState(null); // qc | cancel | { file }
   const [preview, setPreview] = useState(null);
   const fileInput = useRef(null);
 
@@ -112,10 +111,6 @@ export default function PlantGrn() {
       // QC starts from "everything is fine": the checker changes only what is not.
       setQc(Object.fromEntries(d.lines.map((l) => [l._id, { accepted: l.qty, reason: '', checks: {} }])));
       setQcNote('');
-      setBook({
-        billNo: d.accounts?.billNo || d.billNo || '', billDate: dayInput(d.accounts?.billDate || d.billDate),
-        billAmount: d.accounts?.billAmount || '', tallyVoucherNo: d.accounts?.tallyVoucherNo || '', note: d.accounts?.note || '',
-      });
       setErrors({});
     } catch (err) {
       setRecordError(apiError(err));
@@ -211,47 +206,6 @@ export default function PlantGrn() {
     toast.success(res.data.message);
     setDialog(null);
     await load();
-  });
-
-  // ----- Accounts -----
-  const setBookField = (key) => (e) => {
-    setBook((b) => ({ ...b, [key]: e.target.value }));
-    setErrors((er) => (er[key] ? { ...er, [key]: undefined } : er));
-  };
-  const billDiff = showCost && doc.money && Number(book.billAmount) > 0 ? Number(book.billAmount) - doc.money.total : null;
-
-  const bookIt = (e) => {
-    e.preventDefault();
-    const found = {};
-    if (!book.billNo.trim()) found.billNo = 'Enter the vendor’s bill number';
-    if (!book.billDate) found.billDate = 'Enter the bill date';
-    else if (book.billDate > todayIst()) found.billDate = 'The bill date cannot be in the future';
-    if (!(Number(book.billAmount) > 0)) found.billAmount = 'Enter the bill amount, with GST';
-    if (!book.tallyVoucherNo.trim()) found.tallyVoucherNo = 'Enter the voucher number Tally gave the purchase';
-    setErrors(found);
-    const first = Object.keys(found)[0];
-    if (first) {
-      document.getElementById(`book-${first}`)?.focus();
-      return;
-    }
-    run('book', async () => {
-      const res = await api.post(`/pms/grns/${id}/book`, {
-        billNo: book.billNo.trim(), billDate: book.billDate, billAmount: book.billAmount,
-        tallyVoucherNo: book.tallyVoucherNo.trim(), note: book.note.trim(),
-      });
-      toast.success(res.data.message);
-      await load();
-    });
-  };
-
-  const unbook = () => run('unbook', async () => {
-    try {
-      const res = await api.post(`/pms/grns/${id}/unbook`);
-      toast.success(res.data.message);
-      await load();
-    } finally {
-      setDialog(null);
-    }
   });
 
   // ----- Files -----
@@ -542,86 +496,6 @@ export default function PlantGrn() {
           </Card>
         )}
 
-        {checked && (
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center gap-2">
-                <ReceiptText className="h-5 w-5 text-muted-foreground" /> In the books
-              </CardTitle>
-              <CardDescription>
-                {booked
-                  ? doc.accounts.tallyVoucherNo ? 'This purchase has been passed in Tally.' : doc.accounts.note
-                  : meta.canBook
-                    ? 'Pass the purchase voucher in Tally first, then note its number here. Nothing is sent to Tally from this screen.'
-                    : 'Accounts match the vendor’s bill against this receipt and book it in Tally.'}
-              </CardDescription>
-            </CardHeader>
-            {booked && doc.accounts.tallyVoucherNo ? (
-              <CardContent className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
-                <div><p className="text-xs text-muted-foreground">Tally voucher</p><p className="font-mono font-semibold">{doc.accounts.tallyVoucherNo}</p></div>
-                <div><p className="text-xs text-muted-foreground">Vendor bill</p><p className="font-medium">{doc.accounts.billNo}{doc.accounts.billDate ? ` · ${formatDate(doc.accounts.billDate)}` : ''}</p></div>
-                {showCost && (
-                  <div>
-                    <p className="text-xs text-muted-foreground">Bill amount</p>
-                    <p className="font-medium tabular-nums">{money(doc.accounts.billAmount)}</p>
-                    {Math.abs(doc.accounts.billAmount - doc.money.total) >= 1 && (
-                      <p className="text-xs text-amber-700 dark:text-amber-400">
-                        {money(Math.abs(doc.accounts.billAmount - doc.money.total))} {doc.accounts.billAmount > doc.money.total ? 'more' : 'less'} than the receipt
-                      </p>
-                    )}
-                  </div>
-                )}
-                <div><p className="text-xs text-muted-foreground">Booked by</p><p className="font-medium">{doc.accounts.bookedBy?.name || '—'}{doc.accounts.bookedAt ? ` · ${formatDate(doc.accounts.bookedAt)}` : ''}</p></div>
-                {doc.accounts.note && <p className="text-sm sm:col-span-4"><span className="text-muted-foreground">Note: </span>{doc.accounts.note}</p>}
-                {meta.canBook && (
-                  <div className="sm:col-span-4">
-                    <Button type="button" variant="outline" size="sm" className="h-10" disabled={Boolean(busy)} onClick={() => setDialog('unbook')}>
-                      <Undo2 className="h-4 w-4" /> Booked by mistake
-                    </Button>
-                  </div>
-                )}
-              </CardContent>
-            ) : !booked && meta.canBook ? (
-              <CardContent>
-                <form onSubmit={bookIt} noValidate className="space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Vendor’s bill no." htmlFor="book-billNo" required error={errors.billNo} hint={doc.billNo ? 'As the store noted it at the gate — correct it if the bill says otherwise.' : undefined}>
-                      <Input id="book-billNo" className="h-11 sm:h-10" value={book.billNo} maxLength={60} autoComplete="off" onChange={setBookField('billNo')} aria-invalid={Boolean(errors.billNo)} />
-                    </Field>
-                    <Field label="Bill date" htmlFor="book-billDate" required error={errors.billDate}>
-                      <Input id="book-billDate" type="date" className="h-11 sm:h-10" value={book.billDate} max={todayIst()} onChange={setBookField('billDate')} aria-invalid={Boolean(errors.billDate)} />
-                    </Field>
-                    <Field label="Bill amount, with GST" htmlFor="book-billAmount" required error={errors.billAmount}>
-                      <NumberField id="book-billAmount" prefix="₹" value={book.billAmount} onChange={setBookField('billAmount')} placeholder="0.00" aria-invalid={Boolean(errors.billAmount)} />
-                      {billDiff !== null && (
-                        Math.abs(billDiff) < 1 ? (
-                          <p className="flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400"><Check className="h-3 w-3" /> Matches the receipt</p>
-                        ) : (
-                          <p className="flex items-start gap-1 text-xs font-medium text-amber-700 dark:text-amber-400">
-                            <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0" />
-                            {money(Math.abs(billDiff))} {billDiff > 0 ? 'more' : 'less'} than the receipt comes to ({money(doc.money.total)}). Check rate, quantity or freight, and say why in the note.
-                          </p>
-                        )
-                      )}
-                    </Field>
-                    <Field label="Tally voucher no." htmlFor="book-tallyVoucherNo" required error={errors.tallyVoucherNo} hint="The number Tally gave the purchase voucher.">
-                      <Input id="book-tallyVoucherNo" className="h-11 font-mono sm:h-10" value={book.tallyVoucherNo} maxLength={60} autoComplete="off" onChange={setBookField('tallyVoucherNo')} aria-invalid={Boolean(errors.tallyVoucherNo)} />
-                    </Field>
-                  </div>
-                  <Field label="Note" htmlFor="book-note" hint="Freight on the bill, a debit note raised, a difference explained. Optional.">
-                    <Input id="book-note" className="h-11 sm:h-10" value={book.note} maxLength={300} autoComplete="off" onChange={setBookField('note')} />
-                  </Field>
-                  <Button type="submit" className="h-11 w-full sm:h-10 sm:w-auto" disabled={Boolean(busy)}>
-                    {busy === 'book' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Mark as booked in Tally
-                  </Button>
-                </form>
-              </CardContent>
-            ) : !booked ? (
-              <CardContent><Chip tone="warn">Waiting for accounts</Chip></CardContent>
-            ) : null}
-          </Card>
-        )}
-
         {/* The vendor's paper */}
         <Card>
           <CardHeader className="pb-3">
@@ -643,7 +517,7 @@ export default function PlantGrn() {
           <CardContent className="p-0">
             {doc.files.length === 0 ? (
               <p className="border-t px-6 py-6 text-center text-sm text-muted-foreground">
-                No photo yet.{canAttach ? ' Take one of the bill or challan — accounts need it to book the purchase.' : ''}
+                No photo yet.{canAttach ? ' Take one of the bill or challan.' : ''}
               </p>
             ) : (
               <ul className="divide-y border-t">
@@ -723,16 +597,6 @@ export default function PlantGrn() {
         variant="destructive"
         loading={busy === 'cancel'}
         onConfirm={cancelGrn}
-      />
-      <ConfirmDialog
-        open={dialog === 'unbook'}
-        onOpenChange={(v) => !v && busy !== 'unbook' && setDialog(null)}
-        title="Put this back in the queue?"
-        description={`${doc.number} goes back to “To book”. The bill details stay filled in so they can be corrected. Nothing changes in Tally — correct the voucher there yourself.`}
-        confirmLabel="Back to the queue"
-        variant="default"
-        loading={busy === 'unbook'}
-        onConfirm={unbook}
       />
       <ConfirmDialog
         open={Boolean(dialog?.file)}

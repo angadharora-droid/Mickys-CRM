@@ -44,7 +44,7 @@ function pendingByItem(lines) {
  * Rows of goods receipts. `from` tells the GRN page which screen to go back
  * to, so a QC checker returns to the QC queue and accounts to their papers.
  */
-export function GrnRows({ rows, showCost, from, papers = false }) {
+export function GrnRows({ rows, showCost, from }) {
   return (
     <ul className="divide-y">
       {rows.map((g) => {
@@ -60,13 +60,7 @@ export function GrnRows({ rows, showCost, from, papers = false }) {
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                 <span className="font-mono font-semibold">{g.number}</span>
                 <span className="truncate font-medium">{g.vendorName}</span>
-                {papers && g.status === 'qc_done' ? (
-                  g.accounts?.status === 'booked'
-                    ? <Chip tone="good" icon={Check}>Booked{g.accounts.tallyVoucherNo ? ` · ${g.accounts.tallyVoucherNo}` : ''}</Chip>
-                    : <Chip tone="warn">To be booked</Chip>
-                ) : (
-                  <PaperStatus kind="grn" status={g.status} />
-                )}
+                <PaperStatus kind="grn" status={g.status} />
                 {g.rejected && <Chip tone="bad">{nothingAccepted ? 'All rejected' : 'Part rejected'}</Chip>}
               </p>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
@@ -559,10 +553,10 @@ export function GrnNew() {
 }
 
 // ---------------------------------------------------------------------------
-// The QC queue and the accounts queue
+// The QC queue and the purchase papers
 // ---------------------------------------------------------------------------
 
-function GrnQueue({ title, description, tabs, from, papers, searchable, emptyIcon }) {
+function GrnQueue({ title, description, tabs, from, searchable, emptyIcon }) {
   const [params, setParams] = useSearchParams();
   const tab = tabs.some((t) => t.value === params.get('tab')) ? params.get('tab') : tabs[0].value;
   const [search, setSearch] = useState('');
@@ -601,15 +595,17 @@ function GrnQueue({ title, description, tabs, from, papers, searchable, emptyIco
     <div>
       <PageHeader title={title} description={description} />
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Segmented
-          aria-label="Which receipts" className="sm:w-80" value={tab} options={options}
-          onChange={(v) => { setPage(1); setParams(v === tabs[0].value ? {} : { tab: v }, { replace: true }); }}
-        />
+        {tabs.length > 1 && (
+          <Segmented
+            aria-label="Which receipts" className="sm:w-80" value={tab} options={options}
+            onChange={(v) => { setPage(1); setParams(v === tabs[0].value ? {} : { tab: v }, { replace: true }); }}
+          />
+        )}
         {searchable && (
           <div className="relative sm:w-80">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              type="search" aria-label="Search receipts" placeholder="Search vendor, GRN, order, bill or voucher no." className="h-11 pl-9 sm:h-10"
+              type="search" aria-label="Search receipts" placeholder="Search vendor, GRN, order or bill no." className="h-11 pl-9 sm:h-10"
               value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             />
           </div>
@@ -627,7 +623,7 @@ function GrnQueue({ title, description, tabs, from, papers, searchable, emptyIco
             : <EmptyState icon={emptyIcon} title={current.emptyTitle} description={current.emptyText} />
         ) : (
           <>
-            <GrnRows rows={rows} showCost={meta?.showCost} from={from} papers={papers} />
+            <GrnRows rows={rows} showCost={meta?.showCost} from={from} />
             <Pagination meta={meta} onPageChange={setPage} />
           </>
         )}
@@ -657,19 +653,18 @@ export function PlantQc() {
 
 const PAPER_TABS = [
   {
-    value: 'papers', label: 'To book', count: 'toBook',
-    emptyTitle: 'Nothing is waiting to be booked', emptyText: 'A delivery comes here once QC has checked it — with the order, the receipt and the bill photo together.',
+    value: 'checked', label: 'Checked',
+    emptyTitle: 'No delivery has been checked yet', emptyText: 'A delivery comes here once QC has checked it — with the order, the receipt and the bill photo together.',
   },
-  { value: 'booked', label: 'Booked', emptyTitle: 'Nothing has been booked yet', emptyText: 'Purchases booked in Tally are listed here with their voucher numbers.' },
 ];
 
-/** Accounts: checked deliveries to be matched with the vendor's bill and passed in Tally. */
+/** Accounts: checked deliveries with their bills, to look up while the purchase is passed in Tally. */
 export function PlantPapers() {
   return (
     <GrnQueue
       title="Purchase Papers"
-      description="Deliveries QC has checked. Match order, receipt and bill, pass the purchase in Tally, then note the voucher number here."
-      tabs={PAPER_TABS} from={{ to: '/plant/papers', label: 'Purchase Papers' }} papers searchable emptyIcon={ReceiptText}
+      description="Deliveries QC has checked, each with its order, receipt and bill photo."
+      tabs={PAPER_TABS} from={{ to: '/plant/papers', label: 'Purchase Papers' }} searchable emptyIcon={ReceiptText}
     />
   );
 }

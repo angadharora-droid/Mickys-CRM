@@ -915,7 +915,7 @@ export function PoForm() {
           <Card>
             <CardHeader className="pb-3">
               <CardTitle>Deliveries against this order</CardTitle>
-              <CardDescription>Each delivery is one GRN: received by the store, checked by QC, booked by accounts.</CardDescription>
+              <CardDescription>Each delivery is one GRN: received by the store, then checked by QC.</CardDescription>
             </CardHeader>
             <CardContent className="p-0">
               <ul className="divide-y border-t">
