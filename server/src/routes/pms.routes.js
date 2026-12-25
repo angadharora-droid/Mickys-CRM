@@ -262,7 +262,7 @@ router.get('/settings', master.getPmsSettings);
 router.put('/settings', MANAGEMENT, validate(v.pmsSettingsSchema), master.updatePmsSettings);
 
 // ---------- Clearing the trial entries before real work starts ----------
-// Admin only, and once only. Run from the owner's own window, not a screen.
+// Admin only; again only by naming the last clearing. Run from the owner's own window, not a screen.
 router.get('/trial-entries', authorize('admin'), trial.getTrialEntries);
 router.post('/trial-entries/clear', authorize('admin'), validate(v.pmsTrialClearSchema), trial.clearTrialEntries);
 

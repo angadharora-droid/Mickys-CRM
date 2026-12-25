@@ -240,7 +240,7 @@ const settingSchema = new mongoose.Schema(
     // trust (0 = material cost only).
     pms: {
       goLiveDate: { type: String, default: '' }, // IST 'YYYY-MM-DD'; '' until opening stock is posted
-      // When the trial entries were cleared; it can be done once only.
+      // When the plant entries were last cleared (pmsTrialClear.service).
       trialClearedAt: { type: Date, default: null },
       approvals: {
         indentAbove: { type: Number, default: 0, min: 0 }, // purchase indent value at the last price paid (Rs.)

@@ -478,6 +478,8 @@ const idList = z.array(objectId).max(2000).default([]);
 const pmsTrialClearSchema = z.object({
   confirm: z.literal('CLEAR', { errorMap: () => ({ message: 'Type CLEAR to clear the trial entries' }) }),
   remove: z.object({ items: idList, vendors: idList, boms: idList, openings: idList }).default({}),
+  // To clear again: when it was last cleared, as the caller read it.
+  again: z.string().datetime().nullish(),
 });
 
 module.exports = {

@@ -7,10 +7,10 @@ const getTrialEntries = asyncHandler(async (_req, res) => {
   res.json({ success: true, data: await trial.preview() });
 });
 
-// POST /api/pms/trial-entries/clear — admin only, once only.
+// POST /api/pms/trial-entries/clear — admin only; a second time only with `again`.
 const clearTrialEntries = asyncHandler(async (req, res) => {
   const { items, vendors, boms, openings } = req.body.remove;
-  const result = await trial.clear({ remove: { items, vendors, boms, openings }, user: req.user });
+  const result = await trial.clear({ remove: { items, vendors, boms, openings }, again: req.body.again, user: req.user });
   const what = Object.entries(result.cleared).filter(([, n]) => n).map(([label, n]) => `${label} ${n}`).join(', ');
   await logActivity({
     userId: req.user._id, action: 'PMS_TRIAL_CLEARED', entity: 'PmsMove',

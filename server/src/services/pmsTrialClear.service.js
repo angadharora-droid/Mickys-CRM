@@ -38,8 +38,10 @@ const stock = require('./pmsStock.service');
  *
  * Nothing outside the plant's own records is written, apart from day targets
  * a plan itself had put on the Day End Report, which the plan takes back. A
- * copy of everything is kept first, and it can be done once only: after that
- * the entries are real.
+ * copy of everything is kept first. After the first time it is refused unless
+ * the caller names the clearing it saw (`again`), so a repeated or stale
+ * request can never take away entries made since (user, 2026-12-25: a new
+ * Tally closing stock, "remove every thing that has been done on that").
  */
 
 const COPIES = 'pmsclearedcopies';
@@ -145,10 +147,13 @@ async function openingCosts() {
 /** The next number of a series: 0 starts it again at 0001. */
 const highest = (texts) => texts.reduce((max, t) => Math.max(max, Number(/(\d+)$/.exec(t || '')?.[1] || 0)), 0);
 
-async function clear({ remove, user }) {
+async function clear({ remove, again = null, user }) {
   return stock.withStockLock(async () => {
     const setting = await Setting.getGlobal();
-    if (setting.pms.trialClearedAt) throw ApiError.badRequest('The trial entries are already cleared. This can be done once only');
+    const last = setting.pms.trialClearedAt;
+    if (last && (!again || new Date(again).getTime() !== new Date(last).getTime())) {
+      throw ApiError.badRequest('The plant entries are already cleared. Nothing was cleared again');
+    }
     await checkRemovals(remove);
 
     const stamp = new Date().toISOString();
