@@ -23,7 +23,9 @@ const lineSchema = new mongoose.Schema(
     kettleKg: num, // kettle output, kg
     batches: str(40), // as written on the sheet
     pouchQty: num,
-    runTime: str(10), // hh:mm
+    machineStart: str(10), // hh:mm
+    machineEnd: str(10),
+    runTime: str(10), // hours run h:mm, worked out from the two (typed until 2026-12-25)
     machineOperator: str(),
     kettleOperator: str(),
     pouchWastage: num,

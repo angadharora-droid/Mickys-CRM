@@ -55,7 +55,7 @@ test('every record that can name an item is looked at', () => {
   for (const name of mongoose.modelNames()) {
     if (itemPaths(mongoose.model(name).schema).length) assert.ok(looked.has(name), name);
   }
-  assert.deepEqual(itemPaths(PmsBom.schema).sort(), ['ingredients.item', 'outputs.item', 'product']);
+  assert.deepEqual(itemPaths(PmsBom.schema).sort(), ['ingredients.item', 'outputs.item', 'outputs.pouchItem', 'product']);
   assert.deepEqual(itemPaths(mongoose.model('PmsCount').schema).sort(), ['items', 'lines.item']);
   assert.ok(itemPaths(PmsItem.schema).includes('packExtras.item'));
 });

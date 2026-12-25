@@ -331,7 +331,7 @@ export function RecipeForm() {
       name: doc.name, batchPrefix: doc.batchPrefix || '', batchSizeKg: doc.batchSizeKg || '', expectedWastagePct: doc.expectedWastagePct || '', notes: doc.notes || '',
     });
     setIngredients(doc.ingredients.filter((l) => l.item).map((l) => ({ key: newKey(), item: l.item, qty: l.qty })));
-    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item, loose: isLoose(o.item) })));
+    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item, pouch: o.pouchItem || o.item.pouchItem || null, loose: isLoose(o.item) })));
     setErrors({});
     setDirty(false);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -379,8 +379,14 @@ export function RecipeForm() {
     setDirty(true);
   };
   const setOutput = (key, item) => {
-    setOutputs((os) => os.map((o) => (o.key === key ? { ...o, item } : o)));
-    setErrors((er) => ({ ...er, outputs: undefined }));
+    // The size's usual empty pouch comes with it; another can be picked.
+    setOutputs((os) => os.map((o) => (o.key === key ? { ...o, item, pouch: item?.pouchItem || null } : o)));
+    setErrors((er) => ({ ...er, outputs: undefined, [key]: undefined }));
+    setDirty(true);
+  };
+  const setPouch = (key, pouch) => {
+    setOutputs((os) => os.map((o) => (o.key === key ? { ...o, pouch } : o)));
+    setErrors((er) => ({ ...er, [key]: undefined }));
     setDirty(true);
   };
 
@@ -409,6 +415,7 @@ export function RecipeForm() {
     else if (isFg && !chosen.some((l) => l.item.type === 'pm')) found.ingredients = 'Add the carton one box takes (a packing item)';
     for (const l of chosen) if (!(Number(l.qty) > 0)) found[l.key] = `Enter the quantity for ${isFg ? 'one box' : per}`;
     if (!isFg && outputs.filter((o) => o.item).length === 0) found.outputs = 'Choose at least one pouch size, or keep it loose for other recipes';
+    if (!isFg) for (const o of outputs) if (o.item && !o.loose && !o.pouch) found[o.key] = 'Choose the empty pouch this size is filled into';
     setErrors(found);
     const first = Object.keys(found)[0];
     if (first) {
@@ -435,7 +442,7 @@ export function RecipeForm() {
       batchSizeKg: form.batchSizeKg,
       expectedWastagePct: Number(form.expectedWastagePct) || 0,
       ingredients: ingredients.filter((l) => l.item).map((l) => ({ item: l.item._id, qty: l.qty })),
-      outputs: outputs.filter((o) => o.item).map((o) => ({ item: o.item._id })),
+      outputs: outputs.filter((o) => o.item).map((o) => ({ item: o.item._id, pouchItem: o.loose ? null : o.pouch?._id || null })),
       notes: form.notes.trim(),
     };
     const res = isNew ? await api.post('/pms/boms', body) : await api.put(`/pms/boms/${id}`, body);
@@ -755,21 +762,28 @@ export function RecipeForm() {
         <Card>
           <CardHeader className="pb-3">
             <CardTitle>Filled into (SKU)</CardTitle>
-            <CardDescription>The pouch sizes (SFG) it can be filled into; production says on the day how many of each were filled. A paste that only goes into other recipes is not filled — keep it loose, in kilos.</CardDescription>
+            <CardDescription>The pouch sizes (SFG) it can be filled into, with the empty pouch (packing material) each one takes. Production says on the day how many of each were filled, and that many empty pouches go out of stock. A paste that only goes into other recipes is not filled — keep it loose, in kilos.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {editable ? (
               <>
                 {outputs.map((o, i) => (
-                  <div key={o.key}>
-                    <div className="flex gap-2">
+                  <div key={o.key} className="rounded-lg border p-3">
+                    <div className={cn('grid grid-cols-[1fr_44px] gap-2', !o.loose && 'sm:grid-cols-[1fr_1fr_44px]')}>
+                      <Field label={o.loose ? 'Kept as' : 'Pouch size'} htmlFor={i === 0 ? 'recipe-outputs' : `recipe-size-${o.key}`}>
                       <ItemPicker
-                        id={i === 0 ? 'recipe-outputs' : undefined} className="flex-1"
+                        id={i === 0 ? 'recipe-outputs' : `recipe-size-${o.key}`}
                         types={o.loose ? ['rm'] : ['sfg']} value={o.item} exclude={[...usedOutputs, ...(o.loose ? usedIngredients : [])]}
                         onChange={(item) => setOutput(o.key, item)} placeholder={o.loose ? 'Search the raw material this makes…' : 'Search SFG pouch…'}
                       />
+                      </Field>
+                      {!o.loose && (
+                        <Field className="col-start-1 sm:col-start-auto" label="Empty pouch" htmlFor={`recipe-${o.key}`} required error={errors[o.key]}>
+                          <ItemPicker id={`recipe-${o.key}`} types={['pm']} value={o.pouch || null} onChange={(p) => setPouch(o.key, p)} placeholder="Search packing material…" />
+                        </Field>
+                      )}
                       <Button
-                        type="button" variant="ghost" className="h-11 w-11 shrink-0 px-0 text-muted-foreground hover:text-destructive sm:h-10 sm:w-10"
+                        type="button" variant="ghost" className="col-start-2 row-start-1 mt-6 h-11 w-11 shrink-0 sm:col-start-auto sm:row-start-auto px-0 text-muted-foreground hover:text-destructive sm:h-10 sm:w-10"
                         aria-label={`Remove ${o.item?.name || 'this size'}`}
                         onClick={() => { setOutputs((os) => os.filter((x) => x.key !== o.key)); setDirty(true); }}
                       >
@@ -807,7 +821,7 @@ export function RecipeForm() {
                       onClick={() => setNewItem({
                         title: 'Add a pouch size (SFG item)',
                         preset: { type: 'sfg', name: form.name.trim() ? `${form.name.trim()} ` : '' },
-                        onSaved: (item) => { setOutputs((os) => [...os.filter((o) => o.item), { key: newKey(), item }]); setDirty(true); },
+                        onSaved: (item) => { setOutputs((os) => [...os.filter((o) => o.item), { key: newKey(), item, pouch: item.pouchItem?._id ? item.pouchItem : null }]); setDirty(true); },
                       })}
                     >
                       <Plus className="h-4 w-4" /> New pouch size
@@ -822,6 +836,7 @@ export function RecipeForm() {
                     <span className="min-w-0">
                       <span className="block font-medium leading-snug">{o.item.name}</span>
                       <span className="font-mono text-xs text-muted-foreground">{o.item.code}</span>
+                      {!o.loose && <span className="block text-xs text-muted-foreground">Empty pouch: {o.pouch?.name || 'not chosen'}</span>}
                     </span>
                     <span className="shrink-0 text-right text-sm">
                       {isLoose(o.item) ? <Chip tone="violet">Kept loose, for other recipes</Chip> : <span className="block font-semibold tabular-nums">{fmtQty(o.item.packGrams)} g</span>}

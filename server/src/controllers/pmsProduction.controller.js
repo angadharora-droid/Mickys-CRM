@@ -1,5 +1,6 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
+const { runTime } = require('../utils/runTime');
 const PmsItem = require('../models/PmsItem');
 const PmsBom = require('../models/PmsBom');
 const PmsLot = require('../models/PmsLot');
@@ -346,7 +347,7 @@ const startBatch = asyncHandler(async (req, res) => {
       outputs: bom.outputs.filter((o) => makes.has(String(o.item))).map((o) => {
         const item = makes.get(String(o.item));
         // Loose material is counted in kilos: a "pouch" of 1000 g, with nothing to fill.
-        return item.type === 'sfg' ? { item: item._id, packGrams: item.packGrams, pouchItem: item.pouchItem } : { item: item._id, loose: true, packGrams: 1000 };
+        return item.type === 'sfg' ? { item: item._id, packGrams: item.packGrams, pouchItem: o.pouchItem || item.pouchItem } : { item: item._id, loose: true, packGrams: 1000 };
       }),
       createdBy: req.user._id,
     });
@@ -1087,7 +1088,8 @@ const reversePacking = asyncHandler(async (req, res) => {
 });
 
 // PUT /api/pms/batches/:id/report — the batch report, filled once the batch
-// is posted (user, 2026-12-15): kettle output, filling machine, run time,
+// is posted (user, 2026-12-15): kettle output, filling machine, its
+// start and end time,
 // operators and retort cycles. A record only — no stock moves. It is written
 // onto that day's Daily Production Report.
 const saveBatchReport = asyncHandler(async (req, res) => {
@@ -1109,7 +1111,8 @@ const saveBatchReport = asyncHandler(async (req, res) => {
     });
   const first = !doc.report?.at;
   doc.report = {
-    machine: b.machine || '', kettleKg: round3(b.kettleKg), runTime: b.runTime || '',
+    machine: b.machine || '', kettleKg: round3(b.kettleKg),
+    machineStart: b.machineStart || '', machineEnd: b.machineEnd || '', runTime: runTime(b.machineStart, b.machineEnd) || b.runTime || '',
     machineOperator: b.machineOperator || '', kettleOperator: b.kettleOperator || '', lot: b.lot || '', note: b.note || '',
     cycles, by: req.user._id, at: new Date(),
   };

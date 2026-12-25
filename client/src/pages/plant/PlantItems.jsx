@@ -251,7 +251,7 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
                   <NumberField id="item-sellingPrice" prefix="₹" unit={form.type === 'sfg' ? '/pouch' : '/box'} value={form.sellingPrice} onChange={set('sellingPrice')} placeholder="0" />
                 </Field>
               </div>
-              <Field label="Empty pouch used" htmlFor="item-pouchItem" hint="The packing material one filled pouch uses up.">
+              <Field label="Empty pouch used" htmlFor="item-pouchItem" hint="The usual one. The recipe starts from it, and can use another.">
                 <ItemPicker id="item-pouchItem" types={['pm']} value={form.pouchItem} onChange={set('pouchItem')} placeholder="Search packing material…" />
               </Field>
             </div>

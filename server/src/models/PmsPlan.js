@@ -118,6 +118,7 @@ const materialSchema = new mongoose.Schema(
     // An empty pouch one of the products can go into. How many is production's
     // choice of size, so only the stock is shown and none is asked for.
     pouch: { type: Boolean, default: false },
+    fills: { type: [String], default: [] }, // the sizes on the plan it is filled with, by name
   },
   { _id: false }
 );

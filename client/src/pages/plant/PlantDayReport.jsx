@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
-import { fmtQty, todayIst } from '@/lib/plant';
+import { fmtQty, runTime, todayIst } from '@/lib/plant';
 import SectionLinks from '@/components/plant/SectionLinks';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
@@ -199,7 +199,7 @@ function RemoveButton({ onClick, canEdit }) {
 }
 
 const blank = {
-  line: () => ({ batch: null, machine: '', product: '', batchNo: '', pouchKg: null, kettleKg: null, batches: '', pouchQty: null, runTime: '', machineOperator: '', kettleOperator: '', pouchWastage: null, lot: '' }),
+  line: () => ({ batch: null, machine: '', product: '', batchNo: '', pouchKg: null, kettleKg: null, batches: '', pouchQty: null, machineStart: '', machineEnd: '', runTime: '', machineOperator: '', kettleOperator: '', pouchWastage: null, lot: '' }),
   retort: () => ({ retort: '', cycleNo: '', product: '', batchNo: '', pouchKg: null, start: '', end: '', pouches: null }),
   boiler: () => ({ start: '', stop: '', briquetKg: null, operator: '' }),
   manpower: () => ({ section: '', count: null, shift: '', activities: '' }),
@@ -284,7 +284,7 @@ export function DayReportForm() {
 
   const save = async () => {
     const times = [
-      ...rep.lines.map((l) => l.runTime), ...rep.retort.flatMap((r) => [r.start, r.end]),
+      ...rep.lines.flatMap((l) => [l.machineStart, l.machineEnd]), ...rep.retort.flatMap((r) => [r.start, r.end]),
       ...rep.boiler.flatMap((b) => [b.start, b.stop]), ...rep.breakdowns.map((b) => b.hours),
     ];
     if (times.some(badTime)) {
@@ -383,26 +383,28 @@ export function DayReportForm() {
         )}
 
         <Section id="production" title="Production" description="One line per product filled, from the batches finished on this day. Kettle output is weighed on the floor." onAdd={() => addRow('lines', blank.line())} addLabel="Add a line" canEdit={canEdit}>
-          <Table className="table-fixed print:min-w-0 min-w-[1150px]">
+          <Table className="table-fixed print:min-w-0 min-w-[1240px]">
             <TableHeader>
               <TableRow>
-                <TableHead className={cn(TH, 'w-[12%] pl-4')}>M/c</TableHead>
-                <TableHead className={cn(TH, 'w-[15%]')}>Production (SKU)</TableHead>
-                <TableHead className={cn(TH, 'w-[10%]')}>Batch no.</TableHead>
+                <TableHead className={cn(TH, 'w-[11%] pl-4')}>M/c</TableHead>
+                <TableHead className={cn(TH, 'w-[14%]')}>Production (SKU)</TableHead>
+                <TableHead className={cn(TH, 'w-[9%]')}>Batch no.</TableHead>
                 <TableHead className={cn(TH, 'w-[6%] text-right')}>Pouch wt. (kg)</TableHead>
-                <TableHead className={cn(TH, 'w-[8%] text-right')}>Kettle output (kg)</TableHead>
+                <TableHead className={cn(TH, 'w-[7%] text-right')}>Kettle output (kg)</TableHead>
                 <TableHead className={cn(TH, 'w-[5%] text-right')}>Batches</TableHead>
-                <TableHead className={cn(TH, 'w-[7%] text-right')}>Pouch qty</TableHead>
-                <TableHead className={cn(TH, 'w-[7%]')}>M/c run time</TableHead>
-                <TableHead className={cn(TH, 'w-[10%]')}>M/c operator</TableHead>
-                <TableHead className={cn(TH, 'w-[10%]')}>Kettle operator</TableHead>
+                <TableHead className={cn(TH, 'w-[6%] text-right')}>Pouch qty</TableHead>
+                <TableHead className={cn(TH, 'w-[6%]')}>M/c start</TableHead>
+                <TableHead className={cn(TH, 'w-[6%]')}>M/c end</TableHead>
+                <TableHead className={cn(TH, 'w-[5%] text-right')}>M/c ran</TableHead>
+                <TableHead className={cn(TH, 'w-[8%]')}>M/c operator</TableHead>
+                <TableHead className={cn(TH, 'w-[8%]')}>Kettle operator</TableHead>
                 <TableHead className={cn(TH, 'w-[6%] text-right')}>Pouch wastage</TableHead>
                 <TableHead className={cn(TH, 'w-[4%] pr-4')} />
               </TableRow>
             </TableHeader>
             <TableBody>
               {rep.lines.length === 0 && (
-                <TableRow><TableCell colSpan={12} className="py-8 text-center text-muted-foreground">{info.making?.length ? 'No batch is finished yet.' : 'No batch was made on this day. Add a line to write one in.'}</TableCell></TableRow>
+                <TableRow><TableCell colSpan={14} className="py-8 text-center text-muted-foreground">{info.making?.length ? 'No batch is finished yet.' : 'No batch was made on this day. Add a line to write one in.'}</TableCell></TableRow>
               )}
               {rep.lines.map((l, i) => (
                 <TableRow key={i}>
@@ -413,7 +415,9 @@ export function DayReportForm() {
                   <TableCell className={TD}><Cell label="Kettle output" type="number" value={l.kettleKg} readOnly={ro} placeholder={l.plannedKg ? `plan ${l.plannedKg}` : ''} onChange={(v) => setRow('lines', i, { kettleKg: v })} /></TableCell>
                   <TableCell className={TD}><Cell label="Batches" align="right" value={l.batches} readOnly={ro} onChange={(v) => setRow('lines', i, { batches: v })} /></TableCell>
                   <TableCell className={TD}><Cell label="Pouch qty" type="number" value={l.pouchQty} readOnly={ro} onChange={(v) => setRow('lines', i, { pouchQty: v })} /></TableCell>
-                  <TableCell className={TD}><Cell label="Run time" type="time" placeholder="hh:mm" value={l.runTime} readOnly={ro} className={badTime(l.runTime) && 'border-destructive'} onChange={(v) => setRow('lines', i, { runTime: v })} /></TableCell>
+                  <TableCell className={TD}><Cell label="Machine start" type="time" placeholder="hh:mm" value={l.machineStart} readOnly={ro} className={badTime(l.machineStart) && 'border-destructive'} onChange={(v) => setRow('lines', i, { machineStart: v })} /></TableCell>
+                  <TableCell className={TD}><Cell label="Machine end" type="time" placeholder="hh:mm" value={l.machineEnd} readOnly={ro} className={badTime(l.machineEnd) && 'border-destructive'} onChange={(v) => setRow('lines', i, { machineEnd: v })} /></TableCell>
+                  <TableCell className={cn(TD, 'text-right tabular-nums')}>{runTime(l.machineStart, l.machineEnd) || l.runTime || '—'}</TableCell>
                   <TableCell className={TD}><Cell label="Machine operator" list="dpr-operators" value={l.machineOperator} readOnly={ro} onChange={(v) => setRow('lines', i, { machineOperator: v })} /></TableCell>
                   <TableCell className={TD}><Cell label="Kettle operator" list="dpr-operators" value={l.kettleOperator} readOnly={ro} onChange={(v) => setRow('lines', i, { kettleOperator: v })} /></TableCell>
                   <TableCell className={TD}><Cell label="Pouch wastage" type="number" value={l.pouchWastage} readOnly={ro} onChange={(v) => setRow('lines', i, { pouchWastage: v })} /></TableCell>

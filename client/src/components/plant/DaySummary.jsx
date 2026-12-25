@@ -60,7 +60,7 @@ function batchRows(lines, details) {
       sample: d?.sample || 0,
       lot: some(list.map((l) => l.lot)),
       by: [
-        [some(list.map((l) => l.machine)), list.some((l) => l.runTime) && `ran ${some(list.map((l) => l.runTime))}`].filter(Boolean).join(', '),
+        [some(list.map((l) => l.machine)), some(list.map((l) => (l.machineStart && l.machineEnd ? `${l.machineStart} to ${l.machineEnd}` : ''))), list.some((l) => l.runTime) && `ran ${some(list.map((l) => l.runTime))}`].filter(Boolean).join(', '),
         list.some((l) => l.machineOperator) && `Machine: ${some(list.map((l) => l.machineOperator))}`,
         list.some((l) => l.kettleOperator) && `Kettle: ${some(list.map((l) => l.kettleOperator))}`,
       ].filter(Boolean),

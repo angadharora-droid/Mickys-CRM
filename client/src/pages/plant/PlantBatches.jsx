@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner';
 import api, { apiError } from '@/lib/api';
 import { cn, formatDate } from '@/lib/utils';
-import { REJECT_REASONS_POUCH, dayInput, fmtMoney, fmtPaperDate, fmtQty, hasDesk, qcChecksFor, isAhead, todayIst, tomorrowIst } from '@/lib/plant';
+import { REJECT_REASONS_POUCH, dayInput, fmtMoney, fmtPaperDate, fmtQty, hasDesk, qcChecksFor, isAhead, runTime, todayIst, tomorrowIst } from '@/lib/plant';
 import { useAuth } from '@/context/AuthContext';
 import PageHeader from '@/components/plant/PlantHeader';
 import EmptyState from '@/components/shared/EmptyState';
@@ -432,7 +432,7 @@ function reportForm(doc) {
   }));
   if (!cycles.length) cycles.push({ ...BLANK_CYCLE, key: ++key, retort: doc.retort || '', cycleNo: doc.retortCycle || '', item: single });
   return {
-    machine: r.machine || '', kettleKg: r.kettleKg ?? '', runTime: r.runTime || '', machineOperator: r.machineOperator || '',
+    machine: r.machine || '', kettleKg: r.kettleKg ?? '', machineStart: r.machineStart || '', machineEnd: r.machineEnd || '', runTime: r.runTime || '', machineOperator: r.machineOperator || '',
     kettleOperator: r.kettleOperator || '', lot: r.lot || '', note: r.note || '', cycles,
   };
 }
@@ -465,6 +465,9 @@ function BatchReportCard({ doc, meta, onSaved }) {
   const lossPct = kettle > 0 ? Math.round(((kettle - pouchKg) / kettle) * 1000) / 10 : null;
   const sizeName = (id) => outs.find((o) => String(o.item._id) === String(id))?.item.name || '';
 
+  // Worked out from the two times; a report filled before they were asked for keeps the hours typed then.
+  const ran = runTime(form.machineStart, form.machineEnd) || (form.machineStart || form.machineEnd ? '' : form.runTime);
+
   const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setErrors((er) => ({ ...er, [k]: undefined })); };
   const setCycle = (key, patch) => { setForm((f) => ({ ...f, cycles: f.cycles.map((c) => (c.key === key ? { ...c, ...patch } : c)) })); setErrors((er) => ({ ...er, cycles: undefined })); };
   const addCycle = () => setForm((f) => {
@@ -476,7 +479,11 @@ function BatchReportCard({ doc, meta, onSaved }) {
   const save = async () => {
     const found = {};
     if (!(num(form.kettleKg) > 0)) found.kettleKg = 'Enter the kettle output in kg';
-    if (!timeOk(form.runTime)) found.runTime = 'Time is hh:mm';
+    if (!timeOk(form.machineStart)) found.machineStart = 'Time is hh:mm';
+    else if (form.machineEnd && !form.machineStart) found.machineStart = 'Enter the start time too';
+    if (!timeOk(form.machineEnd)) found.machineEnd = 'Time is hh:mm';
+    else if (form.machineStart && !form.machineEnd) found.machineEnd = 'Enter the end time too';
+    else if (form.machineStart && form.machineStart === form.machineEnd) found.machineEnd = 'Same as the start time';
     if (form.cycles.some((c) => !timeOk(c.start) || !timeOk(c.end))) found.cycles = 'Cycle times are hh:mm';
     setErrors(found);
     if (Object.keys(found).length) {
@@ -486,7 +493,7 @@ function BatchReportCard({ doc, meta, onSaved }) {
     setBusy(true);
     try {
       const res = await api.put(`/pms/batches/${doc._id}/report`, {
-        machine: form.machine.trim(), kettleKg: num(form.kettleKg), runTime: form.runTime, machineOperator: form.machineOperator.trim(),
+        machine: form.machine.trim(), kettleKg: num(form.kettleKg), machineStart: form.machineStart, machineEnd: form.machineEnd, runTime: ran, machineOperator: form.machineOperator.trim(),
         kettleOperator: form.kettleOperator.trim(), lot: form.lot.trim(), note: form.note.trim(),
         cycles: (fills ? form.cycles : []).map((c) => ({ retort: c.retort, cycleNo: c.cycleNo.trim(), item: c.item || null, start: c.start, end: c.end, pouches: c.pouches === '' ? undefined : num(c.pouches) })),
       });
@@ -530,9 +537,14 @@ function BatchReportCard({ doc, meta, onSaved }) {
               <Field label="Filling machine" htmlFor="report-machine">
                 <Input id="report-machine" list="report-machines" className="h-10" value={form.machine} maxLength={120} autoComplete="off" onChange={set('machine')} />
               </Field>
-              <Field label="Machine run time" htmlFor="report-runTime" error={errors.runTime} hint="hh:mm">
-                <Input id="report-runTime" type="time" className="h-10" value={form.runTime} onChange={set('runTime')} />
-              </Field>
+              <div className="grid grid-cols-2 gap-2">
+                <Field label="Machine start" htmlFor="report-machineStart" error={errors.machineStart}>
+                  <Input id="report-machineStart" type="time" className="h-10 px-2" value={form.machineStart} onChange={set('machineStart')} aria-invalid={Boolean(errors.machineStart)} />
+                </Field>
+                <Field label="Machine end" htmlFor="report-machineEnd" error={errors.machineEnd} hint={ran ? `Ran ${ran} hours` : undefined}>
+                  <Input id="report-machineEnd" type="time" className="h-10 px-2" value={form.machineEnd} onChange={set('machineEnd')} aria-invalid={Boolean(errors.machineEnd)} />
+                </Field>
+              </div>
               <Field label="Machine operator" htmlFor="report-machineOperator">
                 <Input id="report-machineOperator" list="report-operators" className="h-10" value={form.machineOperator} maxLength={120} autoComplete="off" onChange={set('machineOperator')} />
               </Field>
@@ -615,7 +627,7 @@ function BatchReportCard({ doc, meta, onSaved }) {
           <>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat label="Kettle output" value={fmtQty(r.kettleKg, 'kg')} sub={r.kettleKg > 0 ? `Loss ${fmtQty(r3(r.kettleKg - pouchKg), 'kg')} (${fmtQty(Math.round(((r.kettleKg - pouchKg) / r.kettleKg) * 1000) / 10)}%)` : undefined} />
-              <Stat label="Filling machine" value={r.machine || '—'} sub={r.runTime ? `Ran ${r.runTime}` : undefined} />
+              <Stat label="Filling machine" value={r.machine || '—'} sub={[r.machineStart && r.machineEnd && `${r.machineStart} to ${r.machineEnd}`, r.runTime && `ran ${r.runTime}`].filter(Boolean).join(' · ') || undefined} />
               <Stat label="Machine operator" value={r.machineOperator || '—'} />
               <Stat label="Kettle operator" value={r.kettleOperator || '—'} sub={r.lot ? `Lot ${r.lot}` : undefined} />
             </div>
@@ -1113,7 +1125,7 @@ export function BatchForm() {
                       )}
                       {o.pouch && (
                         <Field
-                          label={`Empty pouches used (${o.pouch.name})`} htmlFor={`batch-pouch-${o.id}`} className="mt-3 sm:max-w-xs"
+                          label={`Empty pouches used: ${o.pouch.name}`} htmlFor={`batch-pouch-${o.id}`} className="mt-3 sm:max-w-md"
                           hint={`Blank = one per pouch filled (${fmtQty(filled)}). Enter more if some were spoiled on the machine. In stock: ${fmtQty(onFloor(o.pouch._id), o.pouch.unit)}.`}
                         >
                           <NumberField id={`batch-pouch-${o.id}`} step="1" unit={o.pouch.unit} value={o.pouchQty} placeholder={filled ? String(filled) : '0'} onChange={(e) => setOut(o.id, { pouchQty: e.target.value })} />

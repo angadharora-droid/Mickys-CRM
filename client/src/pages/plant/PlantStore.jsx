@@ -78,7 +78,7 @@ const PERIODS = [
 ];
 
 const FILTERS = {
-  short: { label: 'short for today’s production', test: (r) => r.estimated < 0 },
+  short: { label: 'short for all approved production', test: (r) => r.shortAll > 0 },
   low: { label: 'below their minimum level', test: (r) => r.low },
   stock: { label: 'in stock', test: (r) => r.closing > 0 },
 };
@@ -191,6 +191,8 @@ export default function PlantStore() {
   const waitingOn = (path) => (tasks || []).filter((t) => t.to.split('?')[0] === path).reduce((s, t) => s + t.count, 0);
   const actions = ACTIONS[key].filter((a) => hasDesk(user, ...a.desks));
   const showWaiting = Boolean(meta?.showWaiting);
+  // The short list looks at all approved production; the plain table at today only.
+  const forAll = filter === 'short';
   const all = rows || [];
   const count = (f) => all.filter(FILTERS[f].test).length;
 
@@ -237,7 +239,7 @@ export default function PlantStore() {
   if (key === 'rm') {
     const deliveries = waitingOn('/plant/receiving');
     tiles.push({ icon: Truck, label: 'Deliveries to receive', value: tasks ? deliveries : "—", loadingOwn: tasks === null, tone: deliveries ? 'warning' : 'muted', hint: !tasks ? 'Open deliveries' : deliveries ? 'On their way' : 'Nothing on its way', to: '/plant/receiving' });
-    if (showWaiting) tiles.push({ icon: TriangleAlert, label: 'Short for today’s production', value: count('short'), tone: count('short') ? 'destructive' : 'muted', hint: count('short') ? 'Raise an indent' : 'Enough for today', filter: 'short' });
+    if (showWaiting) tiles.push({ icon: TriangleAlert, label: 'Short for all production', value: count('short'), tone: count('short') ? 'destructive' : 'muted', hint: count('short') ? 'Raise an indent' : 'Enough for the plan', filter: 'short' });
   }
   if (key === 'fg') {
     const orders = waitingOn('/plant/dispatch');
@@ -361,8 +363,8 @@ export default function PlantStore() {
                 <TableHead className="text-right">{meta.outLabel}</TableHead>
                 <TableHead className="text-right">Other ±</TableHead>
                 <TableHead className="text-right">Near expiry</TableHead>
-                {showWaiting && <TableHead className="text-right">For production<span className="block">today</span></TableHead>}
-                {showWaiting && <TableHead className="text-right">Estimated<span className="block">closing</span></TableHead>}
+                {showWaiting && <TableHead className="text-right">For {forAll && 'all '}production{!forAll && <span className="block">today</span>}</TableHead>}
+                {showWaiting && <TableHead className="text-right">{forAll ? 'Short' : <>Estimated<span className="block">closing</span></>}</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -388,8 +390,13 @@ export default function PlantStore() {
                   <Qty value={r.other} sign tone={r.other < 0 ? 'text-red-700 dark:text-red-400' : undefined} />
                   {expiryError ? <TableCell className="text-right text-xs text-destructive">Unavailable</TableCell> :
                     <NearExpiryCell e={expiryOf.get(r.item._id)} loading={!held} onOpen={() => openExpiry(r.item)} />}
-                  {showWaiting && <Qty value={r.waiting} tone="text-amber-700 dark:text-amber-400" />}
-                  {showWaiting && (
+                  {showWaiting && <Qty value={forAll ? r.waitingAll : r.waiting} tone="text-amber-700 dark:text-amber-400" />}
+                  {showWaiting && forAll && (
+                    <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums text-red-700 dark:text-red-400">
+                      <TriangleAlert className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />{fmtQty(r.shortAll)}
+                    </TableCell>
+                  )}
+                  {showWaiting && !forAll && (
                     <TableCell className={cn('whitespace-nowrap text-right tabular-nums', r.estimated < 0 && 'font-semibold text-red-700 dark:text-red-400')}>
                       {r.estimated < 0 && <TriangleAlert className="mr-1 inline h-3.5 w-3.5 align-[-2px]" aria-hidden="true" />}
                       {fmtQty(r.estimated)}
@@ -414,7 +421,7 @@ export default function PlantStore() {
             {showWaiting && (
               <p>
                 <span className="font-semibold text-foreground">For production</span>: what production will still take from this store today, {formatDate(meta.waitingTo)}: the material asked for and not given yet, and the rest of today&rsquo;s plan
-                {meta.planNumbers.length ? ` (plan ${meta.planNumbers.join(', ')})` : ' — no approved plan for this month yet'}. <span className="font-semibold text-foreground">Estimated closing</span> = closing − expired stock − for production.
+                {meta.planNumbers.length ? ` (plan ${meta.planNumbers.join(', ')})` : ' — no approved plan for this month yet'}. <span className="font-semibold text-foreground">Estimated closing</span> = closing − expired stock − for production. <span className="font-semibold text-foreground">Short for all production</span>: what this store does not have for all approved production from today to {formatDate(meta.allTo)}.
               </p>
             )}
           </details>

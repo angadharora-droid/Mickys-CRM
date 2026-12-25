@@ -212,7 +212,8 @@ function EmptyPouches({ rows }) {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Pouch</TableHead>
+                <TableHead>Empty pouch</TableHead>
+                <TableHead>Filled with</TableHead>
                 <TableHead className="text-right">In the plant</TableHead>
                 <TableHead className="text-right">On its way</TableHead>
               </TableRow>
@@ -221,6 +222,7 @@ function EmptyPouches({ rows }) {
               {list.map((m) => (
                 <TableRow key={m.item._id}>
                   <TableCell className="font-medium">{m.item.name}</TableCell>
+                  <TableCell className="text-sm text-muted-foreground">{m.fills?.length ? m.fills.map((f) => <span key={f} className="block">{f}</span>) : dash}</TableCell>
                   <TableCell className="text-right tabular-nums">{here(m) > 0 ? fmtQty(here(m), m.item.unit) : coming(m) > 0 ? dash : <Chip tone="warn">None</Chip>}</TableCell>
                   <TableCell className="text-right tabular-nums">{coming(m) > 0 ? fmtQty(coming(m), m.item.unit) : dash}</TableCell>
                 </TableRow>

@@ -249,3 +249,19 @@ export const numOrBlank = (v) => (v === '' || v === null || v === undefined ? ''
  */
 export const QC_DEFAULT_CHECK = 'Checked and found OK';
 export const qcChecksFor = (item) => (item?.qcChecklist?.length ? [...item.qcChecklist] : [QC_DEFAULT_CHECK]);
+
+const clockMins = (t) => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(t || '');
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * How long a machine ran, 'h:mm', from its start and end time; an end before
+ * the start is the next morning. Mirrors server/src/utils/runTime.js.
+ */
+export function runTime(start, end) {
+  const [a, b] = [clockMins(start), clockMins(end)];
+  if (a === null || b === null || a === b) return '';
+  const ran = (b - a + 1440) % 1440;
+  return `${Math.floor(ran / 60)}:${String(ran % 60).padStart(2, '0')}`;
+}

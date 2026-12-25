@@ -113,7 +113,7 @@ const pmsSfgBomSchema = z.object({
     .array(z.object({ item: objectId, qty: num(z.number().positive('Enter a quantity')) }))
     .min(1, 'Add at least one ingredient')
     .max(100),
-  outputs: z.array(z.object({ item: objectId })).min(1, 'Choose what it is filled into').max(20),
+  outputs: z.array(z.object({ item: objectId, pouchItem: optionalId })).min(1, 'Choose what it is filled into').max(20),
   notes: text(600),
 });
 // FG recipe = a box recipe: what one box takes (carton, tape, leaflet…).
@@ -432,6 +432,8 @@ const pmsDayReportSchema = z.object({
     kettleKg: optNum(),
     batches: text(40),
     pouchQty: optNum(),
+    machineStart: hhmm,
+    machineEnd: hhmm,
     runTime: hhmm,
     machineOperator: text(120),
     kettleOperator: text(120),
@@ -451,6 +453,8 @@ const pmsDayReportSchema = z.object({
 const pmsBatchReportSchema = z.object({
   machine: text(120),
   kettleKg: optNum(),
+  machineStart: hhmm,
+  machineEnd: hhmm,
   runTime: hhmm,
   machineOperator: text(120),
   kettleOperator: text(120),

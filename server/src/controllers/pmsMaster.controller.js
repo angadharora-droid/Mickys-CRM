@@ -138,6 +138,7 @@ const itemOptions = asyncHandler(async (req, res) => {
     .sort({ name: 1 })
     .limit(limit)
     .select('code name type unit category packGrams trackExpiry shelfLifeDays avgCost minLevel pouchItem madeFrom unitsPerPack boxItem gstPercent')
+    .populate('pouchItem', 'code name unit')
     .lean();
 
   let held = new Map();
@@ -551,7 +552,8 @@ const deleteVendorRate = asyncHandler(async (req, res) => {
 const BOM_REFS = [
   { path: 'product', select: 'code name unit isActive' },
   { path: 'ingredients.item', select: 'code name unit type avgCost packGrams' },
-  { path: 'outputs.item', select: 'code name unit type packGrams pouchItem' },
+  { path: 'outputs.item', select: 'code name unit type packGrams pouchItem', populate: { path: 'pouchItem', select: 'code name unit' } },
+  { path: 'outputs.pouchItem', select: 'code name unit' },
   { path: 'createdBy', select: 'name' },
   { path: 'approvedBy', select: 'name' },
 ];
@@ -655,8 +657,9 @@ async function checkBomBody(body, rootId) {
   const outputIds = body.outputs.map((o) => o.item);
   if (new Set(ingredientIds).size !== ingredientIds.length) throw ApiError.badRequest('An ingredient is listed twice');
   if (new Set(outputIds).size !== outputIds.length) throw ApiError.badRequest('A pouch size is listed twice');
+  const pouchIds = body.outputs.map((o) => o.pouchItem).filter(Boolean);
   const items = new Map(
-    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds] } }).select('name type unit packGrams')).map((i) => [String(i._id), i])
+    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds, ...pouchIds] } }).select('name type unit packGrams pouchItem')).map((i) => [String(i._id), i])
   );
   for (const id of ingredientIds) {
     const item = items.get(id);
@@ -667,6 +670,14 @@ async function checkBomBody(body, rootId) {
     if (!item || !['sfg', 'rm'].includes(item.type)) throw ApiError.badRequest('A recipe is filled into SFG pouches, or kept loose as a raw material other recipes use');
     if (item.type === 'sfg' && !(item.packGrams > 0)) throw ApiError.badRequest(`Set the pouch weight on "${item.name}" first (Items)`);
     if (item.type === 'rm' && item.unit !== 'kg') throw ApiError.badRequest(`"${item.name}" is kept in ${item.unit} — only a raw material in kg can be made here`);
+  }
+  // The empty pouch each size is filled into. One not named is the item card's.
+  for (const o of body.outputs) {
+    const item = items.get(o.item);
+    if (item.type !== 'sfg') { o.pouchItem = null; continue; }
+    if (o.pouchItem && items.get(o.pouchItem)?.type !== 'pm') throw ApiError.badRequest(`The empty pouch of "${item.name}" must be a packing material item`);
+    o.pouchItem = o.pouchItem || item.pouchItem || null;
+    if (!o.pouchItem) throw ApiError.badRequest(`Choose the empty pouch "${item.name}" is filled into`);
   }
   await assertNoRing(body, rootId);
   // Batch numbers are prefix + running number, so two recipes cannot share one.
@@ -844,7 +855,7 @@ const reviseBom = asyncHandler(async (req, res) => {
     batchSizeKg: bom.batchSizeKg,
     expectedWastagePct: bom.expectedWastagePct,
     ingredients: bom.ingredients.map((l) => ({ item: l.item, qty: l.qty })),
-    outputs: bom.outputs.map((o) => ({ item: o.item })),
+    outputs: bom.outputs.map((o) => ({ item: o.item, pouchItem: o.pouchItem || null })),
     notes: bom.notes,
     createdBy: req.user._id,
   });

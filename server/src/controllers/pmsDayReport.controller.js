@@ -1,5 +1,6 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
+const { runTime } = require('../utils/runTime');
 const PmsDayReport = require('../models/PmsDayReport');
 const PmsBatch = require('../models/PmsBatch');
 const Setting = require('../models/Setting');
@@ -34,6 +35,7 @@ const canEdit = (user) => hasDesk(user, 'production', 'planning', 'management');
 /** Each line's kg filled and loss, and the sheet's totals. */
 function workOut(doc) {
   for (const l of doc.lines) {
+    l.runTime = runTime(l.machineStart, l.machineEnd) || l.runTime;
     l.totalKg = l.pouchQty !== null && l.pouchKg !== null ? round3(l.pouchQty * l.pouchKg) : null;
     l.lossKg = l.totalKg !== null && l.kettleKg !== null ? round3(l.kettleKg - l.totalKg) : null;
     l.lossPct = l.lossKg !== null && l.kettleKg > 0 ? round2((l.lossKg / l.kettleKg) * 100) : null;
@@ -108,7 +110,7 @@ const gramsOf = (o) => (o.loose ? 0 : o.packGrams || o.item?.packGrams || 0);
 function linesOf(batch) {
   const r = batch.report || {};
   const floor = {
-    machine: r.machine || '', runTime: r.runTime || '', machineOperator: r.machineOperator || '',
+    machine: r.machine || '', machineStart: r.machineStart || '', machineEnd: r.machineEnd || '', runTime: r.runTime || '', machineOperator: r.machineOperator || '',
     kettleOperator: r.kettleOperator || '', lot: r.lot || '',
   };
   const kettle = r.kettleKg ?? null;
@@ -159,7 +161,7 @@ function retortRowsOf(batch) {
   return batch.retort || batch.retortCycle ? [row({ retort: batch.retort, cycleNo: batch.retortCycle, item: null })] : [];
 }
 
-const LINE_FLOOR_KEYS = ['machine', 'kettleKg', 'runTime', 'machineOperator', 'kettleOperator', 'lot'];
+const LINE_FLOOR_KEYS = ['machine', 'kettleKg', 'machineStart', 'machineEnd', 'runTime', 'machineOperator', 'kettleOperator', 'lot'];
 const blank = (v) => v === null || v === undefined || v === '';
 
 /**
@@ -328,7 +330,7 @@ const saveDayReport = asyncHandler(async (req, res) => {
     executive: b.executive,
     note: b.note,
     lines: b.lines
-      .map((l) => clean(l, ['batch', 'machine', 'product', 'batchNo', 'pouchKg', 'kettleKg', 'batches', 'pouchQty', 'runTime', 'machineOperator', 'kettleOperator', 'pouchWastage', 'lot']))
+      .map((l) => clean(l, ['batch', 'machine', 'product', 'batchNo', 'pouchKg', 'kettleKg', 'batches', 'pouchQty', 'machineStart', 'machineEnd', 'runTime', 'machineOperator', 'kettleOperator', 'pouchWastage', 'lot']))
       .filter((l) => l.product || l.batchNo || l.machine || l.kettleKg !== null || l.pouchQty !== null),
     retort: b.retort.map((r) => clean(r, ['retort', 'cycleNo', 'product', 'batchNo', 'pouchKg', 'start', 'end', 'pouches'])).filter((r) => Object.values(r).some((v) => v !== null && v !== '')),
     boiler: b.boiler.map((r) => clean(r, ['start', 'stop', 'briquetKg', 'operator'])).filter((r) => Object.values(r).some((v) => v !== null && v !== '')),

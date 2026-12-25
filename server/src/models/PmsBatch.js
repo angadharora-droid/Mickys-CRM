@@ -113,7 +113,9 @@ const pmsBatchSchema = new mongoose.Schema(
     report: {
       machine: { type: String, trim: true, default: '' }, // filling machine
       kettleKg: { type: Number, default: null }, // kettle output, weighed
-      runTime: { type: String, trim: true, default: '' }, // machine run time hh:mm
+      machineStart: { type: String, trim: true, default: '' }, // hh:mm
+      machineEnd: { type: String, trim: true, default: '' },
+      runTime: { type: String, trim: true, default: '' }, // hours run h:mm, worked out from the two (typed until 2026-12-25)
       machineOperator: { type: String, trim: true, default: '' },
       kettleOperator: { type: String, trim: true, default: '' },
       lot: { type: String, trim: true, default: '' },

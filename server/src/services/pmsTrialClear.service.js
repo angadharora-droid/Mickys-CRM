@@ -113,7 +113,7 @@ async function keepCopy(stamp, user) {
 async function checkRemovals(remove) {
   const [openings, boms, items] = await Promise.all([
     PmsOpening.find({ _id: { $nin: remove.openings } }).select('number lines.item').lean(),
-    PmsBom.find({ _id: { $nin: remove.boms } }).select('name product ingredients.item outputs.item').lean(),
+    PmsBom.find({ _id: { $nin: remove.boms } }).select('name product ingredients.item outputs.item outputs.pouchItem').lean(),
     PmsItem.find({ _id: { $nin: remove.items } }).select('name pouchItem madeFrom boxItem packExtras.item').lean(),
   ]);
   if (!openings.length) throw ApiError.badRequest('No opening stock sheet would be left — nothing was cleared');
@@ -121,7 +121,7 @@ async function checkRemovals(remove) {
   const gone = new Set(remove.items);
   const needs = (list) => list.some((id) => id && gone.has(String(id)));
   const user = openings.find((o) => needs(o.lines.map((l) => l.item)))?.number
-    || boms.find((b) => needs([b.product, ...b.ingredients.map((l) => l.item), ...b.outputs.map((o) => o.item)]))?.name
+    || boms.find((b) => needs([b.product, ...b.ingredients.map((l) => l.item), ...b.outputs.flatMap((o) => [o.item, o.pouchItem])]))?.name
     || items.find((i) => needs([i.pouchItem, i.madeFrom, i.boxItem, ...(i.packExtras || []).map((x) => x.item)]))?.name;
   if (user) throw ApiError.badRequest(`An item to be removed is still used by ${user} — nothing was cleared`);
 }

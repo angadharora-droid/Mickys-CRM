@@ -140,21 +140,27 @@ const storeStatus = asyncHandler(async (req, res) => {
 
   // RM only, and only when the period runs up to today: what today's production
   // will still take from the store (user, 2026-12-25: "for day only", it was the
-  // rest of the month).
+  // rest of the month). `shortAll` is what the store lacks for all approved
+  // production from today on (user, 2026-12-25: the box "should be for all").
   const showWaiting = store === 'rm_store' && to >= today;
   let waiting = new Map();
+  let waitingAll = new Map();
   const expiredQty = new Map();
   let waitingTo = '';
+  let allTo = '';
   let planNumbers = [];
   if (showWaiting) {
     waitingTo = today;
-    const [{ need, makes, plans }, onFloor, all, usable, kept, asked] = await Promise.all([
+    allTo = await planner.lastPlannedDay(today);
+    const [day, whole, onFloor, all, usable, kept, askedDay, askedAll] = await Promise.all([
       planner.needForRange(today, waitingTo),
+      planner.needForRange(today, allTo),
       stock.balances({ locations: ['floor'], skipExpired: true }),
       stock.balances({ locations: [store] }),
       stock.balances({ locations: [store], skipExpired: true }),
       keptForBatches(),
       askedOfStore(waitingTo),
+      askedOfStore(allTo),
     ]);
     // Expired stock is in the closing figure but cannot be used for the plan.
     const add = (map, b) => map.set(b.item, round3((map.get(b.item) || 0) + b.qty));
@@ -162,16 +168,21 @@ const storeStatus = asyncHandler(async (req, res) => {
     for (const b of usable) add(usableQty, b);
     for (const b of all) add(expiredQty, b);
     for (const [id, qty] of expiredQty) expiredQty.set(id, round3(Math.max(0, qty - (usableQty.get(id) || 0))));
-    planNumbers = plans.map((p) => p.number);
+    planNumbers = day.plans.map((p) => p.number);
     const floor = new Map();
     for (const b of onFloor) floor.set(b.item, round3((floor.get(b.item) || 0) + b.qty));
     for (const [id, qty] of floor) floor.set(id, round3(Math.max(0, qty - keptQty(kept, id))));
     // What is free in the Day Store does not have to leave the store again,
     // and what is cooked here in those days comes into it first.
-    waiting = new Map([...need].map(([id, qty]) => [id, round3(Math.max(0, qty - (floor.get(id) || 0) - (makes.get(id) || 0)))]));
     // The plan leaves out a batch once it is started, but what it asked for is
     // in the store until the store gives it.
-    for (const [id, qty] of asked) waiting.set(id, round3((waiting.get(id) || 0) + qty));
+    const fromStore = ({ need, makes }, asked) => {
+      const out = new Map([...need].map(([id, qty]) => [id, round3(Math.max(0, qty - (floor.get(id) || 0) - (makes.get(id) || 0)))]));
+      for (const [id, qty] of asked) out.set(id, round3((out.get(id) || 0) + qty));
+      return out;
+    };
+    waiting = fromStore(day, askedDay);
+    waitingAll = fromStore(whole, askedAll);
   }
 
   const rows = items
@@ -187,6 +198,8 @@ const storeStatus = asyncHandler(async (req, res) => {
         row.waiting = waiting.get(String(item._id)) || 0;
         row.expired = expiredQty.get(String(item._id)) || 0;
         row.estimated = round3(closing - row.expired - row.waiting);
+        row.waitingAll = waitingAll.get(String(item._id)) || 0;
+        row.shortAll = round3(Math.max(0, row.waitingAll - Math.max(0, closing - row.expired)));
       }
       row.low = item.minLevel > 0 && closing < item.minLevel;
       row.moved = Boolean(received || issued || other);
@@ -202,7 +215,7 @@ const storeStatus = asyncHandler(async (req, res) => {
     meta: {
       store, label: locationLabel(store), from, to, today,
       inLabel: spec.inLabel, outLabel: spec.outLabel,
-      showWaiting, waitingTo, planNumbers,
+      showWaiting, waitingTo, allTo, planNumbers,
       low: rows.filter((r) => r.low).length,
     },
   });

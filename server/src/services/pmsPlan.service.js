@@ -267,6 +267,13 @@ async function kitchen() {
   return { boms, itemOf, makerOf, order, loops: [...loops] };
 }
 
+/** The empty pouch a size is filled into: the recipe's, else the item card's. */
+function pouchFor(bom, item) {
+  const out = (bom?.outputs || []).find((o) => String(o.item) === String(item._id));
+  const id = out?.pouchItem || item.pouchItem;
+  return id ? String(id) : '';
+}
+
 const isOlder = (p) => p.suggestedMake === null || p.suggestedMake === undefined;
 
 /**
@@ -366,7 +373,7 @@ async function workOut(plan, edits = {}) {
     return at ? at.inStore + at.onFloor + at.inQc + at.onOrder + at.onIndent : 0;
   };
 
-  const emptyPouches = new Set(); // what the products on the plan can be filled into
+  const emptyPouches = new Map(); // empty pouch → names of the sizes on the plan it is filled with
   const worked = new Map();
   for (const bom of cook.order) {
     const root = String(bom.rootId);
@@ -396,7 +403,12 @@ async function workOut(plan, edits = {}) {
         const qty = bom.batchSizeKg > 0 ? (kg * ing.qty) / bom.batchSizeKg : 0;
         add(itemOf.get(String(ing.item))?.type === 'sfg' ? pouchesFor : need, ing.item, qty);
       }
-      if (makeKg > 0) for (const l of fills) if (l._item.pouchItem) emptyPouches.add(String(l._item.pouchItem));
+      if (makeKg > 0) {
+        for (const l of fills) {
+          const pouch = pouchFor(bom, l._item);
+          if (pouch) emptyPouches.set(pouch, [...(emptyPouches.get(pouch) || []), l._item.name]);
+        }
+      }
     }
     worked.set(root, {
       bom: bom._id, bomRoot: bom.rootId, name: bom.name, version: bom.version,
@@ -421,7 +433,7 @@ async function workOut(plan, edits = {}) {
 
   // ---- Step 3: material, less what is here and on its way ----
   const materialItems = need.size || emptyPouches.size
-    ? await PmsItem.find({ _id: { $in: [...new Set([...need.keys(), ...emptyPouches])] } }).select('name unit type avgCost lastCost isActive').lean()
+    ? await PmsItem.find({ _id: { $in: [...new Set([...need.keys(), ...emptyPouches.keys()])] } }).select('name unit type avgCost lastCost isActive').lean()
     : [];
   const where = await availability(materialItems.map((i) => i._id));
   const materials = materialItems
@@ -435,7 +447,7 @@ async function workOut(plan, edits = {}) {
       const madeHere = makerOf.has(id);
       const toBuy = madeHere ? 0 : short;
       const rate = item.avgCost || item.lastCost || 0;
-      return { item: item._id, need: qty, ...at, madeHere, toMake: madeHere ? short : 0, toBuy, rate, value: round2(toBuy * rate), pouch: !need.has(id) };
+      return { item: item._id, need: qty, ...at, madeHere, toMake: madeHere ? short : 0, toBuy, rate, value: round2(toBuy * rate), pouch: !need.has(id), fills: emptyPouches.get(id) || [] };
     });
 
   const strangers = new Set([...unsold, ...unopen]);
@@ -755,9 +767,10 @@ async function perKilo(plan) {
     PmsItem.find({ _id: { $in: (plan.products || []).filter((p) => p.bomRoot).map((p) => idOf(p.item)) } }).select('pouchItem').lean(),
   ]);
   const ids = new Set(boms.flatMap((b) => [...(b.ingredients || []), ...(b.outputs || [])].map((l) => String(l.item))));
-  for (const p of pouches) if (p.pouchItem) ids.add(String(p.pouchItem));
+  const makes = new Map(boms.flatMap((b) => (b.outputs || []).map((o) => [String(o.item), b])));
+  const pouchOf = new Map(pouches.map((p) => [String(p._id), pouchFor(makes.get(String(p._id)), p)]).filter(([, id]) => id));
+  for (const id of pouchOf.values()) ids.add(id);
   const items = new Map((await PmsItem.find({ _id: { $in: [...ids] } }).select('code name unit type').lean()).map((i) => [String(i._id), i]));
-  const pouchOf = new Map(pouches.map((p) => [String(p._id), p.pouchItem]));
   const bomOf = new Map(boms.map((b) => [String(b.rootId), b]));
   const add = (map, id, qty) => {
     if (id && qty > 0) map.set(String(id), (map.get(String(id)) || 0) + qty);
@@ -860,6 +873,13 @@ async function needForRange(from, to) {
     for (const [id, qty] of part.makes) makes.set(id, round3((makes.get(id) || 0) + qty));
   }
   return { need, makes, madeHere, plans: plans.map((p) => ({ _id: p._id, number: p.number, month: p.month })) };
+}
+
+/** The last day the approved plans reach, from `from` on — `from` itself when none does. */
+async function lastPlannedDay(from) {
+  const PmsPlan = require('../models/PmsPlan');
+  const plan = await PmsPlan.findOne({ month: { $gte: from.slice(0, 7) }, status: 'approved' }).sort({ month: -1 }).select('month').lean();
+  return plan ? daysOf(plan.month).pop() : from;
 }
 
 /**
@@ -1007,5 +1027,5 @@ async function dayBoard(day = today()) {
 module.exports = {
   monthLabel, addMonths, daysOf, isSunday, today, currentMonth, historyMonthsFor, nextDay,
   workOut, countDays, typedKilos, keepDays, placeDays, spreadDays, inKilos, kitchen, progress, feedDayEnd, idOf, matcher,
-  materialNeed, materialFor, needForRange, dayBoard, availability, dayStates, decideDays,
+  materialNeed, materialFor, needForRange, lastPlannedDay, dayBoard, availability, dayStates, decideDays,
 };
