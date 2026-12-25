@@ -34,12 +34,10 @@ const homeFor = (user) => {
   return { to: '/plant/receiving', label: 'Receiving' };
 };
 
-/** Received → QC → Accounts: where this delivery stands, at a glance. */
+/** Received → QC: where this delivery stands, at a glance. The booking in Tally is not a step here (user, 2026-12-25). */
 function Steps({ doc }) {
   const cancelled = doc.status === 'cancelled';
   const checked = doc.status === 'qc_done';
-  const booked = checked && doc.accounts?.status === 'booked';
-  const nothingToBook = booked && !doc.accounts?.tallyVoucherNo;
   const steps = [
     {
       title: 'Received', state: cancelled ? 'off' : 'done',
@@ -49,17 +47,9 @@ function Steps({ doc }) {
       title: 'QC check', state: cancelled ? 'off' : checked ? 'done' : 'now',
       text: checked ? `${doc.qc?.by?.name || 'QC'} · ${fmtPaperDate(doc.qc?.at)}` : cancelled ? 'Not done' : 'Goods are in QC hold',
     },
-    {
-      title: 'Booked in Tally', state: cancelled ? 'off' : booked ? 'done' : checked ? 'now' : 'wait',
-      text: nothingToBook
-        ? 'Nothing accepted — no bill'
-        : booked
-          ? `${doc.accounts.tallyVoucherNo} · ${doc.accounts.bookedBy?.name || 'Accounts'}`
-          : checked ? 'With accounts' : cancelled ? 'Not done' : 'After QC',
-    },
   ];
   return (
-    <ol className="mb-4 grid gap-2 sm:grid-cols-3">
+    <ol className="mb-4 grid gap-2 sm:grid-cols-2">
       {steps.map((s, i) => (
         <li
           key={s.title}
