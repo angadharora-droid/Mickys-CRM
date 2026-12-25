@@ -12,6 +12,7 @@ const { getPagination, buildMeta } = require('../utils/pagination');
 const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
 const stock = require('../services/pmsStock.service');
+const itemDelete = require('../services/pmsItemDelete.service');
 const {
   ITEM_TYPES, HOME_STORE, STOCK_LOCATIONS, hasDesk, canSeeCost, nameKey, round2, round3, dayToDate,
 } = require('../config/pms');
@@ -107,6 +108,7 @@ const listItems = asyncHandler(async (req, res) => {
       ...buildMeta(total, page, limit),
       counts: Object.fromEntries(counts.map((c) => [c._id, c.n])),
       canEdit: hasDesk(req.user, 'purchase', 'planning', 'management'),
+      canDelete: req.user.role === 'admin',
       showCost,
     },
   });
@@ -289,6 +291,16 @@ const updateItem = asyncHandler(async (req, res) => {
     details: `Updated plant item ${item.code} "${item.name}"`, ip: req.ip,
   });
   res.json({ success: true, message: 'Item saved', data: await item.populate(ITEM_REFS) });
+});
+
+// DELETE /api/pms/items/:id — admin only, and only an item nothing uses.
+const deleteItem = asyncHandler(async (req, res) => {
+  const { item, oldRecipes } = await itemDelete.deleteItem(req.params.id);
+  await logActivity({
+    userId: req.user._id, action: 'PMS_ITEM_DELETED', entity: 'PmsItem', entityId: item._id,
+    details: `Deleted plant item ${item.code} "${item.name}"${oldRecipes.length ? ` — was in old recipe ${oldRecipes.join(', ')}` : ''}`, ip: req.ip,
+  });
+  res.json({ success: true, message: `${item.name} deleted` });
 });
 
 // POST /api/pms/items/bulk — rows pasted from Excel. Names already on the
@@ -862,7 +874,7 @@ const updatePmsSettings = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  listItems, itemOptions, tallyItemCandidates, getItem, createItem, updateItem, bulkCreateItems,
+  listItems, itemOptions, tallyItemCandidates, getItem, createItem, updateItem, deleteItem, bulkCreateItems,
   listVendors, tallyVendorCandidates, createVendor, updateVendor,
   listVendorRates, setVendorRate, deleteVendorRate,
   listBoms, getBom, createBom, updateBom, submitBom, approveBom, returnBom, reviseBom, deleteBom,

@@ -71,6 +71,7 @@ router.put('/items/:id/qc', desk('qc', 'management'), validate(v.pmsQcParameters
 router.get('/items/:id', master.getItem);
 router.post('/items', MASTERS, validate(v.pmsItemSchema), master.createItem);
 router.put('/items/:id', MASTERS, validate(v.pmsItemSchema), master.updateItem);
+router.delete('/items/:id', authorize('admin'), master.deleteItem);
 
 // ---------- Vendors and rate lists ----------
 router.get('/vendors', master.listVendors);

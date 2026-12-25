@@ -19,8 +19,9 @@ import { Chip, Field, FilterChip, NumberField, Segmented, TypeChip } from '@/com
 import ItemPicker from '@/components/plant/ItemPicker';
 import ItemCardDialog from '@/components/plant/ItemCardDialog';
 import LoadError from '@/components/plant/LoadError';
+import ConfirmDialog from '@/components/shared/ConfirmDialog';
 import {
-  CheckCircle2, ChevronDown, ChevronRight, ClipboardPaste, Loader2, Package, Pencil, Plus, Search, TriangleAlert, X,
+  CheckCircle2, ChevronDown, ChevronRight, ClipboardPaste, Loader2, Package, Pencil, Plus, Search, Trash2, TriangleAlert, X,
 } from 'lucide-react';
 
 const DEFAULT_UNIT = { rm: 'kg', pm: 'pcs', sfg: 'pouch', fg: 'box' };
@@ -76,12 +77,13 @@ const formFrom = (item) => ({
 /**
  * Add or edit an item. `preset` fills a new item's form (the recipe master uses
  * it to add a pouch size). A new item cannot be FG (boxed); an old FG item
- * keeps its kind when edited.
+ * keeps its kind when edited. `onDeleted` (admin only) adds the delete button.
  */
-export function ItemDialog({ open, item, defaultType, preset, title, onClose, onSaved }) {
+export function ItemDialog({ open, item, defaultType, preset, title, onClose, onSaved, onDeleted }) {
   const [form, setForm] = useState(blankForm());
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false); // delete for good?
   const [more, setMore] = useState(false);
   const [tallyNames, setTallyNames] = useState([]);
   const [vendors, setVendors] = useState([]);
@@ -96,6 +98,7 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
     }
     setErrors({});
     setMore(false);
+    setAsking(false);
     api.get('/pms/items/tally').then((res) => setTallyNames(res.data.data.map((t) => t.name))).catch(() => setTallyNames([]));
     api.get('/pms/vendors', { params: { limit: 200 } })
       .then((res) => setVendors(res.data.data.filter((v) => v.isActive !== false)))
@@ -151,6 +154,21 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
       onClose();
     } catch (err) {
       toast.error(apiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onDelete = async () => {
+    setBusy(true);
+    try {
+      const res = await api.delete(`/pms/items/${item._id}`);
+      toast.success(res.data.message);
+      onDeleted();
+      onClose();
+    } catch (err) {
+      toast.error(apiError(err), { duration: 10000 });
+      setAsking(false);
     } finally {
       setBusy(false);
     }
@@ -301,13 +319,29 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
           </div>
 
           <DialogFooter className="[&>button]:h-11 sm:[&>button]:h-10">
+            {editing && onDeleted && (
+              <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive sm:mr-auto" onClick={() => setAsking(true)} disabled={busy}>
+                <Trash2 className="h-4 w-4" /> Delete item
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
             <Button type="submit" disabled={busy}>
-              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              {busy && !asking && <Loader2 className="h-4 w-4 animate-spin" />}
               {editing ? 'Save item' : 'Add item'}
             </Button>
           </DialogFooter>
         </form>
+        {editing && onDeleted && (
+          <ConfirmDialog
+            open={asking}
+            onOpenChange={(v) => !busy && setAsking(v)}
+            title={`Delete ${item.name}?`}
+            description={`${item.code} is removed for good. It works only for an item with no stock entries that no recipe or paper uses; otherwise nothing is deleted and you are told what uses it.`}
+            confirmLabel="Delete item"
+            loading={busy}
+            onConfirm={onDelete}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -703,7 +737,10 @@ export default function PlantItems() {
         )}
       </Card>
 
-      <ItemDialog open={Boolean(dialog)} item={dialog?.item || null} defaultType={newType} onClose={() => setDialog(null)} onSaved={load} />
+      <ItemDialog
+        open={Boolean(dialog)} item={dialog?.item || null} defaultType={newType} onClose={() => setDialog(null)} onSaved={load}
+        onDeleted={meta?.canDelete ? () => (rows.length === 1 && page > 1 ? setPage(page - 1) : load()) : undefined}
+      />
       <BulkDialog open={bulk} defaultType={newType} onClose={() => setBulk(false)} onSaved={load} />
       <ItemCardDialog itemId={cardItem} onClose={() => setCardItem(null)} />
     </div>
