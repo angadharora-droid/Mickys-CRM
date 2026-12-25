@@ -78,7 +78,7 @@ const PERIODS = [
 ];
 
 const FILTERS = {
-  short: { label: 'short for planned production', test: (r) => r.estimated < 0 },
+  short: { label: 'short for today’s production', test: (r) => r.estimated < 0 },
   low: { label: 'below their minimum level', test: (r) => r.low },
   stock: { label: 'in stock', test: (r) => r.closing > 0 },
 };
@@ -237,7 +237,7 @@ export default function PlantStore() {
   if (key === 'rm') {
     const deliveries = waitingOn('/plant/receiving');
     tiles.push({ icon: Truck, label: 'Deliveries to receive', value: tasks ? deliveries : "—", loadingOwn: tasks === null, tone: deliveries ? 'warning' : 'muted', hint: !tasks ? 'Open deliveries' : deliveries ? 'On their way' : 'Nothing on its way', to: '/plant/receiving' });
-    if (showWaiting) tiles.push({ icon: TriangleAlert, label: 'Short for production', value: count('short'), tone: count('short') ? 'destructive' : 'muted', hint: count('short') ? 'Raise an indent' : 'Enough for the plan', filter: 'short' });
+    if (showWaiting) tiles.push({ icon: TriangleAlert, label: 'Short for today’s production', value: count('short'), tone: count('short') ? 'destructive' : 'muted', hint: count('short') ? 'Raise an indent' : 'Enough for today', filter: 'short' });
   }
   if (key === 'fg') {
     const orders = waitingOn('/plant/dispatch');
@@ -361,8 +361,8 @@ export default function PlantStore() {
                 <TableHead className="text-right">{meta.outLabel}</TableHead>
                 <TableHead className="text-right">Other ±</TableHead>
                 <TableHead className="text-right">Near expiry</TableHead>
-                {showWaiting && <TableHead className="text-right">For production</TableHead>}
-                {showWaiting && <TableHead className="text-right">Estimated closing</TableHead>}
+                {showWaiting && <TableHead className="text-right">For production<span className="block">today</span></TableHead>}
+                {showWaiting && <TableHead className="text-right">Estimated<span className="block">closing</span></TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -413,7 +413,7 @@ export default function PlantStore() {
             <p><span className="font-semibold text-foreground">Near expiry</span>: stock in the store now whose batch has expired, or expires within {warnDays} days. Select a quantity to see its batches.</p>
             {showWaiting && (
               <p>
-                <span className="font-semibold text-foreground">For production</span>: what the production still planned up to {formatDate(meta.waitingTo)} will take from this store
+                <span className="font-semibold text-foreground">For production</span>: what production will still take from this store today, {formatDate(meta.waitingTo)}: the material asked for and not given yet, and the rest of today&rsquo;s plan
                 {meta.planNumbers.length ? ` (plan ${meta.planNumbers.join(', ')})` : ' — no approved plan for this month yet'}. <span className="font-semibold text-foreground">Estimated closing</span> = closing − expired stock − for production.
               </p>
             )}

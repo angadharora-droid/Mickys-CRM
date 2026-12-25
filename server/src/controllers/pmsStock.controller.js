@@ -12,7 +12,7 @@ const { logActivity } = require('../services/activity.service');
 const { searchRegex } = require('../utils/sanitize');
 const stock = require('../services/pmsStock.service');
 const planner = require('../services/pmsPlan.service');
-const { keptForBatches, keptQty } = require('../services/pmsFloor.service');
+const { askedOfStore, keptForBatches, keptQty } = require('../services/pmsFloor.service');
 const tasks = require('../services/pmsTasks.service');
 const dayClose = require('../services/pmsDayClose.service');
 const {
@@ -138,22 +138,23 @@ const storeStatus = asyncHandler(async (req, res) => {
     else f.other += m.qty;
   }
 
-  // RM only, and only when the period runs up to today: what the production
-  // still planned for this month will take from the store.
+  // RM only, and only when the period runs up to today: what today's production
+  // will still take from the store (user, 2026-12-25: "for day only", it was the
+  // rest of the month).
   const showWaiting = store === 'rm_store' && to >= today;
   let waiting = new Map();
   const expiredQty = new Map();
   let waitingTo = '';
   let planNumbers = [];
   if (showWaiting) {
-    const days = planner.daysOf(today.slice(0, 7));
-    waitingTo = days[days.length - 1];
-    const [{ need, makes, plans }, onFloor, all, usable, kept] = await Promise.all([
+    waitingTo = today;
+    const [{ need, makes, plans }, onFloor, all, usable, kept, asked] = await Promise.all([
       planner.needForRange(today, waitingTo),
       stock.balances({ locations: ['floor'], skipExpired: true }),
       stock.balances({ locations: [store] }),
       stock.balances({ locations: [store], skipExpired: true }),
       keptForBatches(),
+      askedOfStore(waitingTo),
     ]);
     // Expired stock is in the closing figure but cannot be used for the plan.
     const add = (map, b) => map.set(b.item, round3((map.get(b.item) || 0) + b.qty));
@@ -168,6 +169,9 @@ const storeStatus = asyncHandler(async (req, res) => {
     // What is free in the Day Store does not have to leave the store again,
     // and what is cooked here in those days comes into it first.
     waiting = new Map([...need].map(([id, qty]) => [id, round3(Math.max(0, qty - (floor.get(id) || 0) - (makes.get(id) || 0)))]));
+    // The plan leaves out a batch once it is started, but what it asked for is
+    // in the store until the store gives it.
+    for (const [id, qty] of asked) waiting.set(id, round3((waiting.get(id) || 0) + qty));
   }
 
   const rows = items

@@ -136,6 +136,21 @@ async function keptForBatches() {
 /** How much of an item `kept` (from keptForBatches) holds. */
 const keptQty = (kept, id) => round3((kept.get(String(id)) || []).reduce((s, b) => s + b.qty, 0));
 
+/**
+ * What batches up to `day` have asked of the RM store and not been given yet,
+ * so it is still on its shelves. Map(itemId → qty).
+ */
+async function askedOfStore(day) {
+  const batches = await PmsBatch.find({ status: 'requested', date: { $lte: dayToDate(day) } }).select('startIndent').lean();
+  const ids = batches.map((b) => b.startIndent).filter(Boolean);
+  const out = new Map();
+  if (!ids.length) return out;
+  for (const d of await PmsIndent.find({ _id: { $in: ids } }).select('lines').lean()) {
+    for (const l of d.lines) out.set(String(l.item), round3((out.get(String(l.item)) || 0) + l.qty));
+  }
+  return out;
+}
+
 module.exports = {
-  issueToFloor, takeBackIssue, keptForBatches, keptQty,
+  issueToFloor, takeBackIssue, keptForBatches, keptQty, askedOfStore,
 };
