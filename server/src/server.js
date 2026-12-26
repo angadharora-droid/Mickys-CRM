@@ -10,11 +10,17 @@ const { backfillMetaUsage } = require('./scripts/backfill-meta-usage');
 const { ensureMetaSheets } = require('./scripts/ensure-meta-sheets');
 const { ensureFobCatalogue } = require('./scripts/ensure-fob-catalogue');
 const { ensureB2cCatalogue } = require('./scripts/ensure-b2c-catalogue');
+const { backfillRecipePouches } = require('./scripts/backfill-recipe-pouches');
 const { updateRateCardTerms } = require('./scripts/update-rate-card-terms');
 
 async function main() {
   try {
     await connectDB();
+    // Before the first request: recipes that went by the item's empty pouch get
+    // it written on them, as only the recipe is read for it now.
+    await backfillRecipePouches()
+      .then((n) => n && console.log(`[recipes] wrote the empty pouch on ${n} recipe version(s)`))
+      .catch((err) => console.error('[recipes] empty pouch backfill failed:', err.message));
     app.listen(env.port, () => {
       console.log(`[server] Mickys PO API running on http://localhost:${env.port} (${env.nodeEnv})`);
     });

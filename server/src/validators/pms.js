@@ -29,7 +29,6 @@ const pmsItemSchema = z
     trackExpiry: z.boolean().optional(),
     shelfLifeDays: optNum(z.number().int().min(0).max(3650)),
     packGrams: optNum(),
-    pouchItem: optionalId,
     madeFrom: optionalId,
     unitsPerPack: optNum(),
     boxItem: optionalId,

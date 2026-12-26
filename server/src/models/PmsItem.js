@@ -31,9 +31,9 @@ const pmsItemSchema = new mongoose.Schema(
     trackExpiry: { type: Boolean, default: false },
     shelfLifeDays: { type: Number, default: 0, min: 0 },
 
-    // SFG: net weight of one pouch, and the empty pouch it is filled into.
+    // SFG: net weight of one pouch. The empty pouch it is filled into is set on
+    // the recipe alone (user, 2026-12-26).
     packGrams: { type: Number, default: 0, min: 0 },
-    pouchItem: { type: mongoose.Schema.Types.ObjectId, ref: 'PmsItem', default: null },
     // FG: the small packing recipe — so many loose pouches plus one box.
     madeFrom: { type: mongoose.Schema.Types.ObjectId, ref: 'PmsItem', default: null },
     unitsPerPack: { type: Number, default: 0, min: 0 },

@@ -227,10 +227,30 @@ async function leaveKept(held) {
   for (const id of Object.keys(held.floor)) held.floor[id] = round3(Math.max(0, held.floor[id] - floor.keptQty(kept, id)));
 }
 
+/**
+ * An unfinished batch is filled into the empty pouches of the approved recipe,
+ * also when they were changed after it was started (user, 2026-12-26). A size
+ * the recipe no longer has keeps its pouch, and a finished batch keeps the
+ * pouches it took from stock.
+ */
+async function followRecipePouches(batch) {
+  if (!['draft', 'requested'].includes(batch.status)) return;
+  const sizes = batch.outputs.filter((o) => !o.loose);
+  if (!sizes.length) return;
+  const bom = await PmsBom.findOne({ rootId: batch.bomRoot, status: 'active' }).select('outputs').lean();
+  const onRecipe = new Map((bom?.outputs || []).map((o) => [String(o.item), o.pouchItem]));
+  for (const o of sizes) {
+    const pouch = onRecipe.get(String(o.item));
+    if (pouch && String(pouch) !== String(o.pouchItem)) o.pouchItem = pouch;
+  }
+}
+
 // GET /api/pms/batches/:id
 const getBatch = asyncHandler(async (req, res) => {
-  const doc = await PmsBatch.findById(req.params.id).populate(BATCH_REFS);
+  const doc = await PmsBatch.findById(req.params.id);
   if (!doc) throw ApiError.notFound('Batch not found');
+  await followRecipePouches(doc);
+  await doc.populate(BATCH_REFS);
   const ids = [...doc.uses.map((u) => idOf(u.item)), ...doc.outputs.filter((o) => o.pouchItem).map((o) => idOf(o.pouchItem))];
   // A draft shows what is on the floor and in the RM store: what it uses comes
   // off the floor first, the rest straight from the store.
@@ -347,7 +367,7 @@ const startBatch = asyncHandler(async (req, res) => {
       outputs: bom.outputs.filter((o) => makes.has(String(o.item))).map((o) => {
         const item = makes.get(String(o.item));
         // Loose material is counted in kilos: a "pouch" of 1000 g, with nothing to fill.
-        return item.type === 'sfg' ? { item: item._id, packGrams: item.packGrams, pouchItem: o.pouchItem || item.pouchItem } : { item: item._id, loose: true, packGrams: 1000 };
+        return item.type === 'sfg' ? { item: item._id, packGrams: item.packGrams, pouchItem: o.pouchItem } : { item: item._id, loose: true, packGrams: 1000 };
       }),
       createdBy: req.user._id,
     });
@@ -566,6 +586,7 @@ async function applyBatchForm(batch, body) {
   const uses = [...recipe.entries()].map(([item, plannedQty]) => ({ item, plannedQty, qty: typed.get(item) ?? 0 }));
   for (const [item, qty] of typed) if (!recipe.has(item) && qty > 0) uses.push({ item, plannedQty: 0, qty });
 
+  await followRecipePouches(batch);
   const sent = new Map(body.outputs.map((o) => [o.item, o]));
   for (const o of batch.outputs) {
     const t = sent.get(String(o.item));

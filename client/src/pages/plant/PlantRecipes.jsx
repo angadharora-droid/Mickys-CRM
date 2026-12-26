@@ -331,7 +331,7 @@ export function RecipeForm() {
       name: doc.name, batchPrefix: doc.batchPrefix || '', batchSizeKg: doc.batchSizeKg || '', expectedWastagePct: doc.expectedWastagePct || '', notes: doc.notes || '',
     });
     setIngredients(doc.ingredients.filter((l) => l.item).map((l) => ({ key: newKey(), item: l.item, qty: l.qty })));
-    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item, pouch: o.pouchItem || o.item.pouchItem || null, loose: isLoose(o.item) })));
+    setOutputs((doc.outputs || []).filter((o) => o.item).map((o) => ({ key: newKey(), item: o.item, pouch: o.pouchItem || null, loose: isLoose(o.item) })));
     setErrors({});
     setDirty(false);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -379,8 +379,8 @@ export function RecipeForm() {
     setDirty(true);
   };
   const setOutput = (key, item) => {
-    // The size's usual empty pouch comes with it; another can be picked.
-    setOutputs((os) => os.map((o) => (o.key === key ? { ...o, item, pouch: item?.pouchItem || null } : o)));
+    // Another size takes another empty pouch, so it is picked again.
+    setOutputs((os) => os.map((o) => (o.key === key ? { ...o, item, pouch: null } : o)));
     setErrors((er) => ({ ...er, outputs: undefined, [key]: undefined }));
     setDirty(true);
   };
@@ -821,7 +821,7 @@ export function RecipeForm() {
                       onClick={() => setNewItem({
                         title: 'Add a pouch size (SFG item)',
                         preset: { type: 'sfg', name: form.name.trim() ? `${form.name.trim()} ` : '' },
-                        onSaved: (item) => { setOutputs((os) => [...os.filter((o) => o.item), { key: newKey(), item, pouch: item.pouchItem?._id ? item.pouchItem : null }]); setDirty(true); },
+                        onSaved: (item) => { setOutputs((os) => [...os.filter((o) => o.item), { key: newKey(), item, pouch: null }]); setDirty(true); },
                       })}
                     >
                       <Plus className="h-4 w-4" /> New pouch size

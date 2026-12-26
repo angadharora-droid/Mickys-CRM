@@ -241,7 +241,7 @@ function inKilos(plan) {
 async function kitchen() {
   const boms = await PmsBom.find({ status: 'active', kind: { $ne: 'fg' } }).sort({ name: 1 }).lean();
   const ids = new Set(boms.flatMap((b) => [...(b.ingredients || []), ...(b.outputs || [])].map((l) => String(l.item))));
-  const items = await PmsItem.find({ _id: { $in: [...ids] } }).select('name unit type packGrams pouchItem').lean();
+  const items = await PmsItem.find({ _id: { $in: [...ids] } }).select('name unit type packGrams').lean();
   const itemOf = new Map(items.map((i) => [String(i._id), i]));
   const makerOf = new Map();
   for (const b of boms) for (const o of b.outputs || []) if (!makerOf.has(String(o.item))) makerOf.set(String(o.item), b);
@@ -267,11 +267,10 @@ async function kitchen() {
   return { boms, itemOf, makerOf, order, loops: [...loops] };
 }
 
-/** The empty pouch a size is filled into: the recipe's, else the item card's. */
+/** The empty pouch a size is filled into: set on the recipe. */
 function pouchFor(bom, item) {
   const out = (bom?.outputs || []).find((o) => String(o.item) === String(item._id));
-  const id = out?.pouchItem || item.pouchItem;
-  return id ? String(id) : '';
+  return out?.pouchItem ? String(out.pouchItem) : '';
 }
 
 const isOlder = (p) => p.suggestedMake === null || p.suggestedMake === undefined;
@@ -311,7 +310,7 @@ async function workOut(plan, edits = {}) {
     // boxes are not planned product by product. Pouch stock counts both the
     // SFG store (loose) and the FG store (packed).
     PmsItem.find({ type: 'sfg', isActive: true })
-      .select('name code unit type minLevel tallyName packGrams pouchItem')
+      .select('name code unit type minLevel tallyName packGrams')
       .sort({ name: 1 })
       .lean(),
     kitchen(),
@@ -762,13 +761,11 @@ async function feedDayEnd(plan, user) {
  *   gives   item id → quantity per cooked kilo, of what other recipes can use
  */
 async function perKilo(plan) {
-  const [boms, pouches] = await Promise.all([
-    PmsBom.find({ _id: { $in: (plan.recipes || []).map((r) => r.bom) } }).select('rootId batchSizeKg ingredients outputs').lean(),
-    PmsItem.find({ _id: { $in: (plan.products || []).filter((p) => p.bomRoot).map((p) => idOf(p.item)) } }).select('pouchItem').lean(),
-  ]);
+  const boms = await PmsBom.find({ _id: { $in: (plan.recipes || []).map((r) => r.bom) } }).select('rootId batchSizeKg ingredients outputs').lean();
   const ids = new Set(boms.flatMap((b) => [...(b.ingredients || []), ...(b.outputs || [])].map((l) => String(l.item))));
   const makes = new Map(boms.flatMap((b) => (b.outputs || []).map((o) => [String(o.item), b])));
-  const pouchOf = new Map(pouches.map((p) => [String(p._id), pouchFor(makes.get(String(p._id)), p)]).filter(([, id]) => id));
+  const planned = (plan.products || []).filter((p) => p.bomRoot).map((p) => idOf(p.item));
+  const pouchOf = new Map(planned.map((id) => [id, pouchFor(makes.get(id), { _id: id })]).filter(([, id]) => id));
   for (const id of pouchOf.values()) ids.add(id);
   const items = new Map((await PmsItem.find({ _id: { $in: [...ids] } }).select('code name unit type').lean()).map((i) => [String(i._id), i]));
   const bomOf = new Map(boms.map((b) => [String(b.rootId), b]));

@@ -25,7 +25,6 @@ const {
  */
 
 const ITEM_REFS = [
-  { path: 'pouchItem', select: 'code name unit' },
   { path: 'madeFrom', select: 'code name unit packGrams' },
   { path: 'boxItem', select: 'code name unit' },
   { path: 'primaryVendor', select: 'name' },
@@ -45,14 +44,8 @@ const withoutCost = (doc) => {
 // Items
 // ---------------------------------------------------------------------------
 
-/** The linked items must exist and be of the kind the link expects. */
+/** The vendor must exist, and links are kept only on the type they belong to. */
 async function checkItemLinks(body) {
-  const want = [['pouchItem', 'pm', 'The pouch must be a packing material item']];
-  for (const [field, type, message] of want) {
-    if (!body[field]) continue;
-    const linked = await PmsItem.findById(body[field]).select('type');
-    if (!linked || linked.type !== type) throw ApiError.badRequest(message);
-  }
   // Only bought material has a vendor.
   if (!['rm', 'pm'].includes(body.type)) body.primaryVendor = null;
   if (body.primaryVendor) {
@@ -61,10 +54,7 @@ async function checkItemLinks(body) {
     if (!vendor.isActive) throw ApiError.badRequest(`${vendor.name} is not in use any more`);
   }
   // Links only mean something on the type they belong to.
-  if (body.type !== 'sfg') {
-    body.pouchItem = null;
-    body.packGrams = 0;
-  }
+  if (body.type !== 'sfg') body.packGrams = 0;
   // What goes into a box (the pouches, the carton, other material) is set by
   // the box's FG recipe in the Recipe Master, never from the item form.
   if (body.type === 'fg') {
@@ -137,8 +127,7 @@ const itemOptions = asyncHandler(async (req, res) => {
   const items = await PmsItem.find(filter)
     .sort({ name: 1 })
     .limit(limit)
-    .select('code name type unit category packGrams trackExpiry shelfLifeDays avgCost minLevel pouchItem madeFrom unitsPerPack boxItem gstPercent')
-    .populate('pouchItem', 'code name unit')
+    .select('code name type unit category packGrams trackExpiry shelfLifeDays avgCost minLevel madeFrom unitsPerPack boxItem gstPercent')
     .lean();
 
   let held = new Map();
@@ -552,7 +541,7 @@ const deleteVendorRate = asyncHandler(async (req, res) => {
 const BOM_REFS = [
   { path: 'product', select: 'code name unit isActive' },
   { path: 'ingredients.item', select: 'code name unit type avgCost packGrams' },
-  { path: 'outputs.item', select: 'code name unit type packGrams pouchItem', populate: { path: 'pouchItem', select: 'code name unit' } },
+  { path: 'outputs.item', select: 'code name unit type packGrams' },
   { path: 'outputs.pouchItem', select: 'code name unit' },
   { path: 'createdBy', select: 'name' },
   { path: 'approvedBy', select: 'name' },
@@ -659,7 +648,7 @@ async function checkBomBody(body, rootId) {
   if (new Set(outputIds).size !== outputIds.length) throw ApiError.badRequest('A pouch size is listed twice');
   const pouchIds = body.outputs.map((o) => o.pouchItem).filter(Boolean);
   const items = new Map(
-    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds, ...pouchIds] } }).select('name type unit packGrams pouchItem')).map((i) => [String(i._id), i])
+    (await PmsItem.find({ _id: { $in: [...ingredientIds, ...outputIds, ...pouchIds] } }).select('name type unit packGrams')).map((i) => [String(i._id), i])
   );
   for (const id of ingredientIds) {
     const item = items.get(id);
@@ -671,13 +660,12 @@ async function checkBomBody(body, rootId) {
     if (item.type === 'sfg' && !(item.packGrams > 0)) throw ApiError.badRequest(`Set the pouch weight on "${item.name}" first (Items)`);
     if (item.type === 'rm' && item.unit !== 'kg') throw ApiError.badRequest(`"${item.name}" is kept in ${item.unit} — only a raw material in kg can be made here`);
   }
-  // The empty pouch each size is filled into. One not named is the item card's.
+  // The empty pouch each size is filled into, named here and nowhere else.
   for (const o of body.outputs) {
     const item = items.get(o.item);
     if (item.type !== 'sfg') { o.pouchItem = null; continue; }
-    if (o.pouchItem && items.get(o.pouchItem)?.type !== 'pm') throw ApiError.badRequest(`The empty pouch of "${item.name}" must be a packing material item`);
-    o.pouchItem = o.pouchItem || item.pouchItem || null;
     if (!o.pouchItem) throw ApiError.badRequest(`Choose the empty pouch "${item.name}" is filled into`);
+    if (items.get(o.pouchItem)?.type !== 'pm') throw ApiError.badRequest(`The empty pouch of "${item.name}" must be a packing material item`);
   }
   await assertNoRing(body, rootId);
   // Batch numbers are prefix + running number, so two recipes cannot share one.

@@ -16,7 +16,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Chip, Field, FilterChip, NumberField, Segmented, TypeChip } from '@/components/plant/PlantBits';
-import ItemPicker from '@/components/plant/ItemPicker';
 import ItemCardDialog from '@/components/plant/ItemCardDialog';
 import LoadError from '@/components/plant/LoadError';
 import ConfirmDialog from '@/components/shared/ConfirmDialog';
@@ -50,7 +49,7 @@ function itemDetail(item) {
 
 const blankForm = (type = 'rm') => ({
   type, name: '', unit: DEFAULT_UNIT[type], category: '', minLevel: '', tallyName: '', trackExpiry: false, shelfLifeDays: '',
-  packGrams: '', pouchItem: null, gstPercent: '', hsn: '', qcChecklist: '',
+  packGrams: '', gstPercent: '', hsn: '', qcChecklist: '',
   code: '', isActive: true, primaryVendor: 'none', sellingPrice: '',
 });
 
@@ -64,7 +63,6 @@ const formFrom = (item) => ({
   trackExpiry: Boolean(item.trackExpiry),
   shelfLifeDays: item.shelfLifeDays || '',
   packGrams: item.packGrams || '',
-  pouchItem: item.pouchItem || null,
   gstPercent: item.gstPercent || '',
   sellingPrice: item.sellingPrice || '',
   hsn: item.hsn || '',
@@ -136,7 +134,6 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
       trackExpiry: isMade ? true : form.trackExpiry,
       shelfLifeDays: Number(form.shelfLifeDays) || 0,
       packGrams: Number(form.packGrams) || 0,
-      pouchItem: form.pouchItem?._id || null,
       gstPercent: Number(form.gstPercent) || 0,
       // Left out when this desk was not shown the price and typed none, so the saved price stays.
       sellingPrice: !isMade || (form.sellingPrice === '' && item && item.sellingPrice === undefined) ? undefined : Number(form.sellingPrice) || 0,
@@ -251,9 +248,7 @@ export function ItemDialog({ open, item, defaultType, preset, title, onClose, on
                   <NumberField id="item-sellingPrice" prefix="₹" unit={form.type === 'sfg' ? '/pouch' : '/box'} value={form.sellingPrice} onChange={set('sellingPrice')} placeholder="0" />
                 </Field>
               </div>
-              <Field label="Empty pouch used" htmlFor="item-pouchItem" hint="The usual one. The recipe starts from it, and can use another.">
-                <ItemPicker id="item-pouchItem" types={['pm']} value={form.pouchItem} onChange={set('pouchItem')} placeholder="Search packing material…" />
-              </Field>
+              <p className="text-xs text-muted-foreground">The empty pouch it is filled into is chosen in the Recipe Master.</p>
             </div>
           )}
 

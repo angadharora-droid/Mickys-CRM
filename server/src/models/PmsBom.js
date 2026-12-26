@@ -51,7 +51,7 @@ const pmsBomSchema = new mongoose.Schema(
     // SFG recipes: the pouch sizes (SKUs) the batch is filled into, and any
     // raw material (RM item, in kg) it is kept as for other recipes. `pouchItem`
     // is the empty pouch (packing material) that size is filled into, picked on
-    // the recipe (user, 2026-12-25); recipes from before go by the item card.
+    // the recipe (user, 2026-12-25), and nowhere else.
     outputs: {
       type: [{
         _id: false,
